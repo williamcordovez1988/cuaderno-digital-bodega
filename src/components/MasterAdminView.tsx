@@ -5,22 +5,26 @@ import { OrganizationAdminRecord, PLAN_PRICING, LEGACY_DUMMY_IDS } from '../fire
 import {
   getAllOrganizationsForAdmin,
   updateOrganizationPlanAndStatus,
+  updateOrganizationInfo,
   deleteOrganizationCompletely
 } from '../firebase/firestoreService';
 import {
   createClientManuallyByAdmin,
-  CreateClientManualResult
+  CreateClientManualResult,
+  adminAssignTempPassword
 } from '../firebase/authService';
 
 interface MasterAdminViewProps {
   bcvRate: number;
   onNavigateHome: () => void;
+  onOpenProfileSecurity?: () => void;
   onShowToast: (msg: string, icon?: string) => void;
 }
 
 export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
   bcvRate,
   onNavigateHome,
+  onOpenProfileSecurity,
   onShowToast
 }) => {
   const [organizations, setOrganizations] = useState<OrganizationAdminRecord[]>([]);
@@ -39,6 +43,17 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
 
   const [deletingOrg, setDeletingOrg] = useState<OrganizationAdminRecord | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
+
+  // Edit Bodega Info Modal State
+  const [editingInfoOrg, setEditingInfoOrg] = useState<OrganizationAdminRecord | null>(null);
+  const [isEditInfoModalOpen, setIsEditInfoModalOpen] = useState<boolean>(false);
+  const [editBizName, setEditBizName] = useState<string>('');
+  const [editOwnerName, setEditOwnerName] = useState<string>('');
+  const [editOwnerEmail, setEditOwnerEmail] = useState<string>('');
+  const [editOwnerPhone, setEditOwnerPhone] = useState<string>('');
+  const [editAddress, setEditAddress] = useState<string>('');
+  const [generatedTempPwd, setGeneratedTempPwd] = useState<string | null>(null);
+  const [isGeneratingTempPwd, setIsGeneratingTempPwd] = useState<boolean>(false);
 
   // Manual Client Registration State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
@@ -92,6 +107,8 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
               ownerName: data.ownerName || data.owner || 'Propietario',
               ownerEmail: data.ownerEmail || data.email || '',
               ownerPhone: data.ownerPhone || data.telefono || data.phone || '',
+              ownerId: data.ownerId || '',
+              direccion: data.direccion || '',
               plan_suscripcion: planNorm,
               plan: data.plan || planCap,
               status: statusNorm,
@@ -245,6 +262,85 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
       onShowToast('Error al guardar ajustes de suscripción', 'error');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  // Open Edit Bodega Info Modal
+  const handleOpenEditInfoModal = (org: OrganizationAdminRecord) => {
+    setEditingInfoOrg(org);
+    setEditBizName(org.nombre_negocio || '');
+    setEditOwnerName(org.ownerName || '');
+    setEditOwnerEmail(org.ownerEmail || '');
+    setEditOwnerPhone(org.ownerPhone || org.telefono || '');
+    setEditAddress(org.direccion || '');
+    setGeneratedTempPwd(null);
+    setIsEditInfoModalOpen(true);
+  };
+
+  const handleSaveEditInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingInfoOrg) return;
+    if (!editBizName.trim()) {
+      onShowToast('El nombre de la bodega no puede estar vacío', 'error');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await updateOrganizationInfo(editingInfoOrg.id, {
+        nombre_negocio: editBizName.trim(),
+        ownerName: editOwnerName.trim(),
+        ownerEmail: editOwnerEmail.trim(),
+        ownerPhone: editOwnerPhone.trim(),
+        direccion: editAddress.trim()
+      });
+
+      setOrganizations((prev) =>
+        prev.map((item) =>
+          item.id === editingInfoOrg.id
+            ? {
+                ...item,
+                nombre_negocio: editBizName.trim(),
+                ownerName: editOwnerName.trim(),
+                ownerEmail: editOwnerEmail.trim().toLowerCase(),
+                ownerPhone: editOwnerPhone.trim(),
+                telefono: editOwnerPhone.trim(),
+                direccion: editAddress.trim()
+              }
+            : item
+        )
+      );
+      setIsEditInfoModalOpen(false);
+      onShowToast(`¡Información de "${editBizName.trim()}" actualizada!`, 'check_circle');
+    } catch (err) {
+      console.error(err);
+      onShowToast('Error al actualizar información de la bodega', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleGenerateOwnerTempPassword = async () => {
+    if (!editingInfoOrg) return;
+    const targetEmail = editOwnerEmail.trim() || editingInfoOrg.ownerEmail;
+    if (!targetEmail) {
+      onShowToast('La bodega debe tener un correo electrónico válido para asignar clave provisional', 'error');
+      return;
+    }
+
+    setIsGeneratingTempPwd(true);
+    try {
+      const res = await adminAssignTempPassword({
+        email: targetEmail,
+        uid: editingInfoOrg.ownerId,
+        orgId: editingInfoOrg.id
+      });
+      setGeneratedTempPwd(res.tempPassword);
+      onShowToast('¡Contraseña provisional generada! El usuario deberá cambiarla al entrar.', 'lock_reset');
+    } catch (err: any) {
+      onShowToast(err?.message || 'No se pudo generar la contraseña provisional', 'error');
+    } finally {
+      setIsGeneratingTempPwd(false);
     }
   };
 
@@ -467,6 +563,18 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
               <span className="material-symbols-outlined text-[18px]">add_business</span>
               <span>➕ Registrar Nueva Bodega</span>
             </button>
+
+            {/* Security / Profile Button */}
+            {onOpenProfileSecurity && (
+              <button
+                onClick={onOpenProfileSecurity}
+                title="Mi Perfil, Contraseña y Autenticación en 2 Pasos (2FA)"
+                className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-bold border border-amber-400/30 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+              >
+                <span className="material-symbols-outlined text-[17px]">verified_user</span>
+                <span>Seguridad / 2FA</span>
+              </button>
+            )}
 
             {/* Back to Regular Bodega */}
             <button
@@ -990,6 +1098,16 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
                                 Gratis
                               </button>
                             )}
+
+                            {/* Edit Bodega Information Modal Launcher */}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditInfoModal(org)}
+                              title="Editar nombre, propietario, teléfono, correo o clave provisional de la bodega"
+                              className="p-1 rounded-lg bg-[#ffdcc3]/70 hover:bg-[#8d4b00] text-[#8d4b00] hover:text-white transition-all cursor-pointer flex items-center justify-center active:scale-95"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">edit_square</span>
+                            </button>
 
                             {/* Edit Expiry / Notes Modal Launcher */}
                             <button
@@ -1556,6 +1674,183 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL: EDITAR INFORMACIÓN DE LA BODEGA + CLAVE PROVISIONAL
+          ========================================================================= */}
+      {isEditInfoModalOpen && editingInfoOrg && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#E8E2D8] relative my-6 animate-in zoom-in-95 duration-150">
+            <button
+              type="button"
+              onClick={() => setIsEditInfoModalOpen(false)}
+              className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 text-lg cursor-pointer"
+            >
+              ✕
+            </button>
+
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-11 h-11 rounded-2xl bg-[#ffdcc3] text-[#8d4b00] flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[24px]">edit_square</span>
+              </div>
+              <div>
+                <h3 className="text-base font-black text-[#111c2d]">
+                  Editar Información de la Bodega
+                </h3>
+                <p className="text-xs text-[#554336] truncate max-w-[300px]">
+                  ID: {editingInfoOrg.id}
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveEditInfo} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-[#111c2d] mb-1">
+                  Nombre de la Bodega / Negocio *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editBizName}
+                  onChange={(e) => setEditBizName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#dbc2b0]/70 bg-[#FAF8F5] font-semibold text-[#111c2d] focus:bg-white focus:outline-none focus:border-[#8d4b00]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#111c2d] mb-1">
+                    Nombre del Propietario
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editOwnerName}
+                    onChange={(e) => setEditOwnerName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#dbc2b0]/70 bg-[#FAF8F5] font-semibold text-[#111c2d] focus:bg-white focus:outline-none focus:border-[#8d4b00]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#111c2d] mb-1">
+                    Teléfono / WhatsApp
+                  </label>
+                  <input
+                    type="tel"
+                    value={editOwnerPhone}
+                    onChange={(e) => setEditOwnerPhone(e.target.value)}
+                    placeholder="Ej. +584141234567"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#dbc2b0]/70 bg-[#FAF8F5] font-semibold text-[#111c2d] focus:bg-white focus:outline-none focus:border-[#8d4b00]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#111c2d] mb-1">
+                  Correo del Propietario
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={editOwnerEmail}
+                  onChange={(e) => setEditOwnerEmail(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#dbc2b0]/70 bg-[#FAF8F5] font-semibold text-[#111c2d] focus:bg-white focus:outline-none focus:border-[#8d4b00]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#111c2d] mb-1">
+                  Dirección del Local
+                </label>
+                <input
+                  type="text"
+                  value={editAddress}
+                  onChange={(e) => setEditAddress(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#dbc2b0]/70 bg-[#FAF8F5] font-semibold text-[#111c2d] focus:bg-white focus:outline-none focus:border-[#8d4b00]"
+                />
+              </div>
+
+              {/* Sección de Contraseña Provisional para el Dueño */}
+              <div className="p-3.5 rounded-2xl bg-[#f0f3ff] border border-[#dbc2b0]/50 space-y-2.5 mt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-extrabold text-[#111c2d] block">
+                      Acceso / Contraseña Provisional
+                    </span>
+                    <span className="text-[11px] text-[#554336]">
+                      Si olvidó su clave, genera una provisional (deberá cambiarla al ingresar).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleGenerateOwnerTempPassword}
+                    disabled={isGeneratingTempPwd}
+                    className="px-3 py-2 rounded-xl bg-[#111c2d] hover:bg-[#1f314d] text-white text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeneratingTempPwd ? 'Generando...' : '🔑 Generar Clave'}
+                  </button>
+                </div>
+
+                {generatedTempPwd && (
+                  <div className="p-3 rounded-xl bg-white border border-emerald-300 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-emerald-800">
+                        Clave Provisional Generada:
+                      </span>
+                      <span className="font-mono font-black text-sm text-[#111c2d]">
+                        {generatedTempPwd}
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(generatedTempPwd);
+                          onShowToast('Clave provisional copiada', 'content_copy');
+                        }}
+                        className="flex-1 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-[#111c2d] font-bold text-[11px] cursor-pointer"
+                      >
+                        Copiar Clave
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const phone = editOwnerPhone.replace(/[^0-9]/g, '');
+                          const msg = `Hola ${editOwnerName}, tu contraseña provisional para Cuaderno Digital (${editBizName}) es: ${generatedTempPwd} — Al ingresar en ${window.location.origin}/login el sistema te pedirá cambiarla por seguridad.`;
+                          const url = phone
+                            ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+                            : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                          window.open(url, '_blank');
+                        }}
+                        className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                      >
+                        📲 Enviar por WhatsApp
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#f0ebe3]">
+                <button
+                  type="button"
+                  onClick={() => setIsEditInfoModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-[#554336] hover:bg-[#FAF8F5] cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-5 py-2.5 rounded-xl bg-[#8d4b00] hover:bg-[#b15f00] text-white text-xs font-black shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmitting ? 'Guardando...' : 'Guardar Cambios'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

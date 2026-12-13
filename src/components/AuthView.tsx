@@ -7,6 +7,10 @@ import {
   loginWithGoogleMultiTenant,
   saveActiveStoredSession,
   resetPassword,
+  getUserSecurityState,
+  verifyTwoFactorCodeForUser,
+  requestProvisionalPassword,
+  logout as authLogout,
   AuthSession
 } from '../firebase/authService';
 import { subscribeToOrganization } from '../firebase/firestoreService';
@@ -14,7 +18,7 @@ import { DirectPaymentModal } from './DirectPaymentModal';
 
 interface AuthViewProps {
   initialMode?: 'login' | 'register';
-  onAuthSuccess: (session: AuthSession) => void;
+  onAuthSuccess: (session: AuthSession, enteredPassword?: string) => void;
   onNavigate: (path: string) => void;
   onShowToast: (msg: string, icon?: string) => void;
   bcvRate?: number;
@@ -33,10 +37,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   // Password Recovery State
   const [isResetPasswordOpen, setIsResetPasswordOpen] = useState(false);
+  const [resetMethod, setResetMethod] = useState<'email_link' | 'provisional'>('email_link');
   const [resetEmail, setResetEmail] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
   const [resetErrorMessage, setResetErrorMessage] = useState<string | null>(null);
+
+  // 2FA Verification Challenge State
+  const [pending2FASession, setPending2FASession] = useState<AuthSession | null>(null);
+  const [pending2FAPassword, setPending2FAPassword] = useState<string>('');
+  const [twoFactorToken, setTwoFactorToken] = useState('');
+  const [useBackupCode, setUseBackupCode] = useState(false);
+  const [twoFactorBackupCode, setTwoFactorBackupCode] = useState('');
+  const [twoFactorError, setTwoFactorError] = useState<string | null>(null);
+  const [verifying2FA, setVerifying2FA] = useState(false);
 
   // Form Fields - Initialized completely empty ("") for all users
   const [nombreNegocio, setNombreNegocio] = useState('');
@@ -174,11 +188,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     setResetLoading(true);
     try {
-      await resetPassword(clean);
-      setResetSuccessMessage('📩 Te hemos enviado un enlace a tu correo para restablecer tu contraseña.');
-      onShowToast('📩 Te hemos enviado un enlace a tu correo para restablecer tu contraseña.', 'mark_email_read');
+      if (resetMethod === 'provisional') {
+        const res = await requestProvisionalPassword(clean, 'auto');
+        setResetSuccessMessage(res.message);
+        onShowToast(res.message, 'lock_reset');
+      } else {
+        await resetPassword(clean);
+        setResetSuccessMessage('📩 Te hemos enviado un enlace a tu correo para restablecer tu contraseña.');
+        onShowToast('📩 Te hemos enviado un enlace a tu correo para restablecer tu contraseña.', 'mark_email_read');
+      }
     } catch (err: any) {
-      setResetErrorMessage(err?.message || 'No se pudo enviar el enlace de recuperación.');
+      setResetErrorMessage(err?.message || 'No se pudo procesar la recuperación.');
     } finally {
       setResetLoading(false);
     }
@@ -277,8 +297,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
 
+      const secState = await getUserSecurityState(session.user.uid);
+      if (secState.twoFactorEnabled) {
+        setPending2FASession(session);
+        setPending2FAPassword(password);
+        setTwoFactorToken('');
+        setTwoFactorBackupCode('');
+        setTwoFactorError(null);
+        return;
+      }
+
       onShowToast(`¡Bienvenido de nuevo a ${session.organization.nombre_negocio}!`, 'storefront');
-      onAuthSuccess(session);
+      onAuthSuccess(session, password);
     } catch (err: any) {
       setErrorMessage(mapAuthError(err));
     } finally {
@@ -303,6 +333,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
 
+      const secState = await getUserSecurityState(session.user.uid);
+      if (secState.twoFactorEnabled) {
+        setPending2FASession(session);
+        setPending2FAPassword('');
+        setTwoFactorToken('');
+        setTwoFactorBackupCode('');
+        setTwoFactorError(null);
+        return;
+      }
+
       onShowToast(`¡Bienvenido a ${session.organization.nombre_negocio}!`, 'check_circle');
       onAuthSuccess(session);
     } catch (err: any) {
@@ -310,6 +350,36 @@ export const AuthView: React.FC<AuthViewProps> = ({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleVerify2FALogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pending2FASession) return;
+    setTwoFactorError(null);
+    setVerifying2FA(true);
+    try {
+      await verifyTwoFactorCodeForUser({
+        uid: pending2FASession.user.uid,
+        token: !useBackupCode ? twoFactorToken.trim() : undefined,
+        backupCode: useBackupCode ? twoFactorBackupCode.trim() : undefined
+      });
+      const verifiedSession = pending2FASession;
+      const verifiedPwd = pending2FAPassword;
+      setPending2FASession(null);
+      setPending2FAPassword('');
+      onShowToast(`¡Verificación 2FA exitosa! Bienvenido a ${verifiedSession.organization.nombre_negocio}.`, 'verified_user');
+      onAuthSuccess(verifiedSession, verifiedPwd);
+    } catch (err: any) {
+      setTwoFactorError(err?.message || 'Código inválido.');
+    } finally {
+      setVerifying2FA(false);
+    }
+  };
+
+  const handleCancel2FALogin = async () => {
+    setPending2FASession(null);
+    setPending2FAPassword('');
+    await authLogout().catch(() => {});
   };
 
   return (
@@ -354,7 +424,85 @@ export const AuthView: React.FC<AuthViewProps> = ({
       <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-lg">
         <div className="bg-white py-8 px-5 sm:px-10 shadow-md rounded-2xl border border-[#E8E2D8]">
           
-          {registeredPaidOrg ? (
+          {pending2FASession ? (
+            <form onSubmit={handleVerify2FALogin} className="space-y-5 animate-in fade-in py-1">
+              <div className="text-center space-y-2">
+                <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto shadow-sm">
+                  <span className="material-symbols-outlined text-[30px]">verified_user</span>
+                </div>
+                <h3 className="text-lg font-black text-[#111c2d]">
+                  Verificación en 2 Pasos (2FA)
+                </h3>
+                <p className="text-xs text-[#554336]">
+                  Ingresa el código de 6 dígitos de tu app autenticadora para{' '}
+                  <strong>{pending2FASession.user?.email}</strong>
+                </p>
+              </div>
+
+              {twoFactorError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-medium flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0">error</span>
+                  <span>{twoFactorError}</span>
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-bold text-[#111c2d]">
+                    {useBackupCode ? 'Código de Respaldo' : 'Código del Autenticador'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setUseBackupCode((prev) => !prev)}
+                    className="text-[11px] font-bold text-[#8d4b00] hover:underline cursor-pointer"
+                  >
+                    {useBackupCode ? 'Usar código de 6 dígitos' : '¿Sin teléfono? Usar código de respaldo'}
+                  </button>
+                </div>
+
+                {!useBackupCode ? (
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    autoFocus
+                    value={twoFactorToken}
+                    onChange={(e) => setTwoFactorToken(e.target.value.replace(/\D/g, ''))}
+                    placeholder="000000"
+                    className="w-full px-4 py-3 bg-[#FAF8F5] border border-[#dbc2b0] rounded-xl text-lg font-mono font-black tracking-widest text-center text-[#111c2d] focus:outline-none focus:border-[#006c4a] focus:bg-white"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    value={twoFactorBackupCode}
+                    onChange={(e) => setTwoFactorBackupCode(e.target.value.toUpperCase())}
+                    placeholder="Ej. A1B2-C3D4"
+                    className="w-full px-4 py-3 bg-[#FAF8F5] border border-[#dbc2b0] rounded-xl text-sm font-mono font-bold tracking-wider text-center text-[#111c2d] focus:outline-none focus:border-[#006c2d] focus:bg-white"
+                  />
+                )}
+              </div>
+
+              <div className="flex gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCancel2FALogin}
+                  className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifying2FA}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#006c4a] hover:bg-[#005238] text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {verifying2FA ? 'Verificando...' : 'Verificar y Entrar'}
+                </button>
+              </div>
+            </form>
+          ) : registeredPaidOrg ? (
             <div className="space-y-4 text-center animate-in fade-in py-2">
               <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto shadow-sm">
                 <span className="material-symbols-outlined text-[36px] animate-pulse">schedule</span>
@@ -807,8 +955,44 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </div>
               ) : (
                 <form onSubmit={handleSendPasswordReset} className="space-y-4">
+                  {/* Method Selector */}
+                  <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FAF8F5] border border-[#E8E2D8]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetMethod('email_link');
+                        setResetErrorMessage(null);
+                      }}
+                      className={`py-2 px-2.5 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                        resetMethod === 'email_link'
+                          ? 'bg-[#8d4b00] text-white shadow-xs'
+                          : 'text-[#554336] hover:text-[#111c2d]'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[15px]">mail</span>
+                      <span>Enlace al Correo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetMethod('provisional');
+                        setResetErrorMessage(null);
+                      }}
+                      className={`py-2 px-2.5 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                        resetMethod === 'provisional'
+                          ? 'bg-[#111c2d] text-white shadow-xs'
+                          : 'text-[#554336] hover:text-[#111c2d]'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[15px]">key</span>
+                      <span>Clave Provisional</span>
+                    </button>
+                  </div>
+
                   <p className="text-xs text-[#554336] leading-relaxed">
-                    Ingresa el correo electrónico asociado a tu cuenta. Te enviaremos un enlace oficial de Firebase para restablecer tu contraseña.
+                    {resetMethod === 'email_link'
+                      ? 'Ingresa el correo electrónico de tu cuenta. Te enviaremos un enlace oficial para cambiar tu contraseña.'
+                      : 'Generaremos una contraseña provisional temporal enviada a tu correo o WhatsApp registrado. Al iniciar sesión, el sistema te obligará a cambiarla.'}
                   </p>
 
                   {resetErrorMessage && (
@@ -854,12 +1038,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       {resetLoading ? (
                         <>
                           <span className="material-symbols-outlined text-[16px] animate-spin">refresh</span>
-                          Enviando...
+                          Procesando...
                         </>
                       ) : (
                         <>
-                          <span className="material-symbols-outlined text-[16px]">send</span>
-                          Enviar enlace de recuperación
+                          <span className="material-symbols-outlined text-[16px]">
+                            {resetMethod === 'provisional' ? 'key' : 'send'}
+                          </span>
+                          {resetMethod === 'provisional' ? 'Enviar Clave Provisional' : 'Enviar Enlace'}
                         </>
                       )}
                     </button>

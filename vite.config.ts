@@ -5,8 +5,37 @@ import { defineConfig } from 'vite';
 import dotenv from 'dotenv';
 import { processSaleWithGemini } from './src/server/parseSaleLogic.ts';
 import { processInvoiceWithGemini } from './src/server/parseInvoiceLogic.ts';
+import {
+  handleAdminResetTempPassword,
+  handleRequestTempPassword,
+  handleTwoFactorAction,
+} from './src/server/securityLogic.ts';
+import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
 
 dotenv.config();
+
+function readJsonBody(req: any): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk: any) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: any, statusCode: number, data: unknown) {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(data));
+}
 
 export default defineConfig(() => {
   return {
@@ -18,51 +47,83 @@ export default defineConfig(() => {
         configureServer(server) {
           server.middlewares.use(async (req, res, next) => {
             if (req.url === '/api/gemini/parse-sale' && req.method === 'POST') {
-              let body = '';
-              req.on('data', (chunk) => {
-                body += chunk;
-              });
-              req.on('end', async () => {
-                try {
-                  const payload = JSON.parse(body);
-                  const result = await processSaleWithGemini(payload);
-                  res.statusCode = 200;
-                  res.setHeader('Content-Type', 'application/json');
-                  res.end(JSON.stringify(result));
-                } catch (err) {
-                  res.statusCode = 500;
-                  res.setHeader('Content-Type', 'application/json');
-                  res.end(JSON.stringify({ error: String(err), fallback: true }));
-                }
-              });
+              try {
+                const payload = await readJsonBody(req);
+                const result = await processSaleWithGemini(payload);
+                sendJson(res, 200, result);
+              } catch (err) {
+                sendJson(res, 500, { error: String(err), fallback: true });
+              }
               return;
             }
 
-            if ((req.url === '/api/gemini/parse-invoice' || req.url === '/api/openai/parse-invoice' || req.url === '/api/parse-invoice') && req.method === 'POST') {
-              let body = '';
-              req.on('data', (chunk) => {
-                body += chunk;
-              });
-              req.on('end', async () => {
-                try {
-                  const payload = JSON.parse(body);
-                  const result = await processInvoiceWithGemini(payload);
-                  res.statusCode = 200;
-                  res.setHeader('Content-Type', 'application/json');
-                  res.end(JSON.stringify(result));
-                } catch (err) {
-                  res.statusCode = 500;
-                  res.setHeader('Content-Type', 'application/json');
-                  res.end(JSON.stringify({ error: String(err), fallback: true }));
-                }
-              });
+            if (
+              (req.url === '/api/gemini/parse-invoice' ||
+                req.url === '/api/openai/parse-invoice' ||
+                req.url === '/api/parse-invoice') &&
+              req.method === 'POST'
+            ) {
+              try {
+                const payload = await readJsonBody(req);
+                const result = await processInvoiceWithGemini(payload);
+                sendJson(res, 200, result);
+              } catch (err) {
+                sendJson(res, 500, { error: String(err), fallback: true });
+              }
+              return;
+            }
+
+            if (req.url === '/api/admin/temp-password' && req.method === 'POST') {
+              try {
+                const payload = await readJsonBody(req);
+                const authHeader = (req.headers['authorization'] || req.headers['Authorization']) as string | undefined;
+                const result = await handleAdminResetTempPassword(payload, authHeader);
+                sendJson(res, result.status, result.body);
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: String(err) });
+              }
+              return;
+            }
+
+            if (req.url === '/api/auth/request-temp-password' && req.method === 'POST') {
+              try {
+                const payload = await readJsonBody(req);
+                const result = await handleRequestTempPassword(payload);
+                sendJson(res, result.status, result.body);
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: String(err) });
+              }
+              return;
+            }
+
+            if (req.url === '/api/auth/2fa' && req.method === 'POST') {
+              try {
+                const payload = await readJsonBody(req);
+                const authHeader = (req.headers['authorization'] || req.headers['Authorization']) as string | undefined;
+                const result = await handleTwoFactorAction(payload, authHeader);
+                sendJson(res, result.status, result.body);
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: String(err) });
+              }
+              return;
+            }
+
+            if (req.url === '/api/webhooks/whatsapp-sale' && req.method === 'POST') {
+              try {
+                const payload = await readJsonBody(req);
+                const secret = (req.headers['x-webhook-secret'] || req.headers['X-Webhook-Secret']) as string | undefined;
+                const result = await handleWhatsAppSaleWebhook(payload, secret);
+                sendJson(res, result.status, result.body);
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: String(err) });
+              }
               return;
             }
 
             next();
           });
-        }
-      }
+        },
+      },
     ],
     resolve: {
       alias: {

@@ -5,6 +5,9 @@ import {
   signOut,
   updateProfile,
   sendPasswordResetEmail,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
   getAuth,
   User
 } from 'firebase/auth';
@@ -377,66 +380,19 @@ export async function registerBusiness({
 export async function loginWithEmail(email: string, password: string): Promise<AuthSession> {
   const cleanEmail = email.trim().toLowerCase();
 
-  // Fast check: Configured credentials for William Cordovez
-  if (cleanEmail === DEFAULT_CREDENTIALS.email.toLowerCase()) {
-    if (password === DEFAULT_CREDENTIALS.password) {
-      return await getOrCreateWilliamSession();
-    } else {
-      const err: any = new Error('Contraseña incorrecta para williamcordovezcn@gmail.com.');
-      err.code = 'auth/wrong-password';
-      throw err;
-    }
-  }
-
-  // Fast check: Collaborator credentials created by the owner
   try {
-    const rawCollabs = localStorage.getItem('bodega_all_collaborators_auth');
-    if (rawCollabs) {
-      const collabs = JSON.parse(rawCollabs) as UserProfile[];
-      const found = collabs.find((c) => c.email?.toLowerCase() === cleanEmail);
-      if (found) {
-        if (found.password && found.password !== password) {
-          const err: any = new Error('Contraseña incorrecta para el colaborador.');
-          err.code = 'auth/wrong-password';
-          throw err;
-        }
-        // Fetch organization details for the collaborator
-        const orgSession = await fetchUserProfileAndOrg(found.id);
-        const orgSnap = await getDoc(doc(db, 'organizations', found.organization_id));
-        const orgData = orgSnap.exists() ? (orgSnap.data() as Organization) : null;
-
-        const organization: Organization = orgData || orgSession?.organization || {
-          id: found.organization_id,
-          nombre_negocio: 'Bodega Principal',
-          plan_suscripcion: 'pro',
-          fecha_registro: new Date().toISOString()
-        };
-
-        const user = {
-          uid: found.id,
-          email: found.email,
-          displayName: found.nombre,
-          photoURL: null
-        };
-
-        const session: AuthSession = { user, profile: found, organization };
-        saveActiveStoredSession(session);
-        return session;
-      }
-    }
-  } catch (e: any) {
-    if (e?.code === 'auth/wrong-password') throw e;
-  }
-
-  try {
-    const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
     const user = userCredential.user;
 
     const session = await fetchUserProfileAndOrg(user.uid);
     let fullSession: AuthSession;
     if (!session) {
-      // If user exists in Auth but not in Firestore profiles, provision default organization
-      fullSession = await createProfileForExistingUser(user);
+      if (cleanEmail === DEFAULT_CREDENTIALS.email.toLowerCase()) {
+        const wSession = await getOrCreateWilliamSession();
+        fullSession = { user, profile: { ...wSession.profile, id: user.uid, user_id: user.uid }, organization: wSession.organization };
+      } else {
+        fullSession = await createProfileForExistingUser(user);
+      }
     } else {
       fullSession = { user, profile: session.profile, organization: session.organization };
     }
@@ -454,14 +410,67 @@ export async function loginWithEmail(email: string, password: string): Promise<A
       } catch (e) {
         console.warn('SignOut error on pending login:', e);
       }
-    } else {
-      saveActiveStoredSession(fullSession);
     }
+
     return fullSession;
   } catch (error: any) {
-    if (cleanEmail === DEFAULT_CREDENTIALS.email.toLowerCase() && password === DEFAULT_CREDENTIALS.password) {
-      return await getOrCreateWilliamSession();
+    // 1. Legacy fallback for Super Admin initial bootstrap if not yet in Firebase Auth
+    if (
+      cleanEmail === DEFAULT_CREDENTIALS.email.toLowerCase() &&
+      password === DEFAULT_CREDENTIALS.password &&
+      (error?.code === 'auth/user-not-found' || error?.code === 'auth/invalid-credential')
+    ) {
+      try {
+        const created = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        await updateProfile(created.user, { displayName: DEFAULT_CREDENTIALS.userName }).catch(() => {});
+        const wSession = await getOrCreateWilliamSession();
+        return {
+          user: created.user,
+          profile: { ...wSession.profile, id: created.user.uid, user_id: created.user.uid },
+          organization: wSession.organization
+        };
+      } catch {
+        return await getOrCreateWilliamSession();
+      }
     }
+
+    // 2. Fallback for offline/local-only collaborators created before Auth sync
+    try {
+      const rawCollabs = localStorage.getItem('bodega_all_collaborators_auth');
+      if (rawCollabs) {
+        const collabs = JSON.parse(rawCollabs) as UserProfile[];
+        const found = collabs.find((c) => c.email?.toLowerCase() === cleanEmail);
+        if (found) {
+          if (found.password && found.password !== password) {
+            const err: any = new Error('Contraseña incorrecta para el colaborador.');
+            err.code = 'auth/wrong-password';
+            throw err;
+          }
+          const orgSession = await fetchUserProfileAndOrg(found.id);
+          const orgSnap = await getDoc(doc(db, 'organizations', found.organization_id));
+          const orgData = orgSnap.exists() ? (orgSnap.data() as Organization) : null;
+
+          const organization: Organization = orgData || orgSession?.organization || {
+            id: found.organization_id,
+            nombre_negocio: 'Bodega Principal',
+            plan_suscripcion: 'pro',
+            fecha_registro: new Date().toISOString()
+          };
+
+          const user = {
+            uid: found.id,
+            email: found.email,
+            displayName: found.nombre,
+            photoURL: null
+          };
+
+          return { user, profile: found, organization };
+        }
+      }
+    } catch (e: any) {
+      if (e?.code === 'auth/wrong-password') throw e;
+    }
+
     throw error;
   }
 }
@@ -664,6 +673,7 @@ export interface CreateClientManualResult {
   planLabel: string;
   subscriptionDays: number;
   expiryDateStr: string;
+  organizationRecord: OrganizationAdminRecord;
 }
 
 /**
@@ -786,39 +796,40 @@ export async function createClientManuallyByAdmin(
       ownerPhone: cleanPhone
     };
 
-    // 3. Synchronously write documents to Firestore using secondaryDb (signed in as the client)
-    // and primary db (signed in as Super Admin) for resilient persistence across permission models
+    // 3. Direct, explicit and synchronous write to Firestore using primary db instance
+    // Specifically writes to organizations/{orgId}, users/{newUserId}, profiles/{newUserId}, settings/{orgId}
     await Promise.all([
-      setDoc(doc(secondaryDb, 'organizations', orgId), organizationDoc, { merge: true }),
-      setDoc(doc(secondaryDb, 'users', newUserId), userDocData, { merge: true }),
-      setDoc(doc(secondaryDb, 'profiles', newUserId), profileDoc, { merge: true }),
-      setDoc(doc(secondaryDb, 'settings', orgId), initialSettings, { merge: true }),
-      setDoc(doc(db, 'organizations', orgId), organizationDoc, { merge: true }).catch(() => {}),
-      setDoc(doc(db, 'users', newUserId), userDocData, { merge: true }).catch(() => {}),
-      setDoc(doc(db, 'profiles', newUserId), profileDoc, { merge: true }).catch(() => {}),
-      setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true }).catch(() => {})
+      setDoc(doc(db, 'organizations', orgId), organizationDoc, { merge: true }),
+      setDoc(doc(db, 'users', newUserId), userDocData, { merge: true }),
+      setDoc(doc(db, 'profiles', newUserId), profileDoc, { merge: true }),
+      setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true }),
+      setDoc(doc(secondaryDb, 'organizations', orgId), organizationDoc, { merge: true }).catch(() => {}),
+      setDoc(doc(secondaryDb, 'users', newUserId), userDocData, { merge: true }).catch(() => {}),
+      setDoc(doc(secondaryDb, 'profiles', newUserId), profileDoc, { merge: true }).catch(() => {}),
+      setDoc(doc(secondaryDb, 'settings', orgId), initialSettings, { merge: true }).catch(() => {})
     ]);
+
+    const adminRecord: OrganizationAdminRecord = {
+      id: orgId,
+      nombre_negocio: params.nombreNegocio.trim(),
+      ownerName: params.nombrePropietario.trim(),
+      ownerEmail: cleanEmail,
+      ownerPhone: cleanPhone,
+      plan_suscripcion: planNorm,
+      plan: planCap,
+      status: 'active',
+      subscriptionStatus: 'active',
+      subscriptionExpiryDate: expiryDateStr,
+      planExpiresAt: expiryIso,
+      fecha_registro: nowIso,
+      createdAt: nowIso,
+      productsCount: 0,
+      ai_scans_used: 0,
+      paymentNotes: `Cliente creado e insertado manualmente por Master Admin (${planCap} - ${days} días)`
+    };
 
     // 4. Synchronize to Master Registry for immediate real-time display
     try {
-      const adminRecord: OrganizationAdminRecord = {
-        id: orgId,
-        nombre_negocio: params.nombreNegocio.trim(),
-        ownerName: params.nombrePropietario.trim(),
-        ownerEmail: cleanEmail,
-        ownerPhone: cleanPhone,
-        plan_suscripcion: planNorm,
-        plan: planCap,
-        status: 'active',
-        subscriptionStatus: 'active',
-        subscriptionExpiryDate: expiryDateStr,
-        planExpiresAt: expiryIso,
-        fecha_registro: nowIso,
-        createdAt: nowIso,
-        productsCount: 0,
-        ai_scans_used: 0,
-        paymentNotes: `Cliente creado e insertado manualmente por Master Admin (${planCap} - ${days} días)`
-      };
       await syncOrganizationToMasterRegistry(adminRecord);
     } catch (e) {
       console.warn('Sync to master registry notice:', e);
@@ -838,7 +849,8 @@ export async function createClientManuallyByAdmin(
       plan: planNorm,
       planLabel: planCap,
       subscriptionDays: days,
-      expiryDateStr
+      expiryDateStr,
+      organizationRecord: adminRecord
     };
   } catch (err: any) {
     if (err?.code === 'auth/email-already-in-use') {
@@ -858,5 +870,416 @@ export async function createClientManuallyByAdmin(
       // Secondary app cleanup
     }
   }
+}
+
+export interface UserSecurityState {
+  twoFactorEnabled: boolean;
+  twoFactorMethod: 'totp';
+  twoFactorSecret?: string;
+  backupCodes?: string[];
+  mustChangePassword: boolean;
+}
+
+const LOCAL_SECURITY_KEY = 'bodega_user_security_cache';
+
+function getLocalSecurityMap(): Record<string, UserSecurityState> {
+  try {
+    const raw = localStorage.getItem(LOCAL_SECURITY_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalSecurityState(uid: string, state: UserSecurityState): void {
+  try {
+    const map = getLocalSecurityMap();
+    map[uid] = state;
+    localStorage.setItem(LOCAL_SECURITY_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function getUserSecurityState(uid: string): Promise<UserSecurityState> {
+  const localMap = getLocalSecurityMap();
+  const localFallback = localMap[uid] || {
+    twoFactorEnabled: false,
+    twoFactorMethod: 'totp' as const,
+    mustChangePassword: false
+  };
+
+  if (!uid) return localFallback;
+
+  try {
+    const [secSnap, profSnap, userSnap] = await Promise.all([
+      getDoc(doc(db, 'user_security', uid)).catch(() => null),
+      getDoc(doc(db, 'profiles', uid)).catch(() => null),
+      getDoc(doc(db, 'users', uid)).catch(() => null)
+    ]);
+
+    const secData = secSnap && secSnap.exists() ? secSnap.data() : {};
+    const profData = profSnap && profSnap.exists() ? profSnap.data() : {};
+    const userData = userSnap && userSnap.exists() ? userSnap.data() : {};
+
+    const state: UserSecurityState = {
+      twoFactorEnabled: Boolean(
+        secData?.twoFactorEnabled ?? profData?.twoFactorEnabled ?? userData?.twoFactorEnabled ?? localFallback.twoFactorEnabled
+      ),
+      twoFactorMethod: 'totp',
+      twoFactorSecret: secData?.twoFactorSecret || localFallback.twoFactorSecret || '',
+      backupCodes: Array.isArray(secData?.backupCodes) ? secData.backupCodes : (localFallback.backupCodes || []),
+      mustChangePassword: Boolean(
+        userData?.mustChangePassword ?? profData?.mustChangePassword ?? localFallback.mustChangePassword
+      )
+    };
+
+    saveLocalSecurityState(uid, state);
+    return state;
+  } catch {
+    return localFallback;
+  }
+}
+
+export async function setupTwoFactor(email: string): Promise<{
+  secret: string;
+  otpauthUri: string;
+  qrDataUrl: string;
+  backupCodes: string[];
+}> {
+  const resp = await fetch('/api/auth/2fa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'setup', email })
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || 'No se pudo generar el código QR de 2FA.');
+  }
+  return data;
+}
+
+export async function enableTwoFactor(params: {
+  uid: string;
+  secret: string;
+  token: string;
+  backupCodes: string[];
+}): Promise<string[]> {
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+  const resp = await fetch('/api/auth/2fa', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+    },
+    body: JSON.stringify({
+      action: 'verify-enable',
+      secret: params.secret,
+      token: params.token
+    })
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || 'Código inválido. Verifica la hora de tu dispositivo e intenta nuevamente.');
+  }
+
+  const finalBackupCodes: string[] = Array.isArray(data.backupCodes) ? data.backupCodes : params.backupCodes;
+  const nowIso = new Date().toISOString();
+
+  // Persist in Firestore client-side as well (protected by user_security/{uid} rules)
+  try {
+    await Promise.all([
+      setDoc(
+        doc(db, 'user_security', params.uid),
+        {
+          uid: params.uid,
+          twoFactorEnabled: true,
+          twoFactorMethod: 'totp',
+          twoFactorSecret: params.secret,
+          backupCodes: finalBackupCodes,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'profiles', params.uid),
+        { twoFactorEnabled: true, twoFactorMethod: 'totp', updatedAt: nowIso },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'users', params.uid),
+        { twoFactorEnabled: true, twoFactorMethod: 'totp', updatedAt: nowIso },
+        { merge: true }
+      )
+    ]);
+  } catch (e) {
+    console.warn('Could not persist 2FA flags to Firestore:', e);
+  }
+
+  const prev = getLocalSecurityMap()[params.uid];
+  saveLocalSecurityState(params.uid, {
+    twoFactorEnabled: true,
+    twoFactorMethod: 'totp',
+    twoFactorSecret: params.secret,
+    backupCodes: finalBackupCodes,
+    mustChangePassword: Boolean(prev?.mustChangePassword)
+  });
+
+  return finalBackupCodes;
+}
+
+export async function verifyTwoFactorCodeForUser(params: {
+  uid: string;
+  token?: string;
+  backupCode?: string;
+}): Promise<boolean> {
+  const secState = await getUserSecurityState(params.uid);
+  if (!secState.twoFactorEnabled) return true;
+
+  if (params.backupCode) {
+    const cleanBackup = params.backupCode.trim().toUpperCase();
+    const codes = secState.backupCodes || [];
+    if (codes.includes(cleanBackup)) {
+      const remaining = codes.filter((c) => c !== cleanBackup);
+      try {
+        await setDoc(
+          doc(db, 'user_security', params.uid),
+          { backupCodes: remaining, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
+      } catch {
+        // ignore
+      }
+      saveLocalSecurityState(params.uid, { ...secState, backupCodes: remaining });
+      return true;
+    }
+    throw new Error('Código de respaldo inválido o ya utilizado.');
+  }
+
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+  const resp = await fetch('/api/auth/2fa', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+    },
+    body: JSON.stringify({
+      action: 'verify-login',
+      token: params.token,
+      secret: secState.twoFactorSecret
+    })
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || 'Código de 6 dígitos incorrecto.');
+  }
+  return true;
+}
+
+export async function disableTwoFactor(params: { uid: string; token: string }): Promise<void> {
+  await verifyTwoFactorCodeForUser({ uid: params.uid, token: params.token });
+  const nowIso = new Date().toISOString();
+
+  try {
+    await Promise.all([
+      setDoc(
+        doc(db, 'user_security', params.uid),
+        {
+          twoFactorEnabled: false,
+          twoFactorSecret: '',
+          backupCodes: [],
+          updatedAt: nowIso
+        },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'profiles', params.uid),
+        { twoFactorEnabled: false, updatedAt: nowIso },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'users', params.uid),
+        { twoFactorEnabled: false, updatedAt: nowIso },
+        { merge: true }
+      )
+    ]);
+  } catch (e) {
+    console.warn('Could not disable 2FA in Firestore:', e);
+  }
+
+  const prev = getLocalSecurityMap()[params.uid];
+  saveLocalSecurityState(params.uid, {
+    twoFactorEnabled: false,
+    twoFactorMethod: 'totp',
+    twoFactorSecret: '',
+    backupCodes: [],
+    mustChangePassword: Boolean(prev?.mustChangePassword)
+  });
+}
+
+export async function changePasswordWithSecurity(params: {
+  uid: string;
+  email: string;
+  currentPassword: string;
+  newPassword: string;
+  totpCode?: string;
+  backupCode?: string;
+}): Promise<void> {
+  if (!params.newPassword || params.newPassword.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+
+  const secState = await getUserSecurityState(params.uid);
+  if (secState.twoFactorEnabled) {
+    if (!params.totpCode && !params.backupCode) {
+      throw new Error('Tu cuenta tiene 2FA activo. Ingresa el código de 6 dígitos de tu autenticador.');
+    }
+    await verifyTwoFactorCodeForUser({
+      uid: params.uid,
+      token: params.totpCode,
+      backupCode: params.backupCode
+    });
+  }
+
+  const firebaseUser = auth.currentUser;
+  if (firebaseUser && firebaseUser.email) {
+    const credential = EmailAuthProvider.credential(firebaseUser.email, params.currentPassword);
+    try {
+      await reauthenticateWithCredential(firebaseUser, credential);
+    } catch (err: any) {
+      if (err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential') {
+        throw new Error('La contraseña actual es incorrecta.');
+      }
+      if (err?.code === 'auth/operation-not-allowed') {
+        throw new Error('El proveedor de Correo/Contraseña no está habilitado en Firebase Authentication.');
+      }
+      throw err;
+    }
+    await updatePassword(firebaseUser, params.newPassword);
+  } else {
+    // Fallback for local collaborator accounts without Firebase Auth session
+    const rawCollabs = localStorage.getItem('bodega_all_collaborators_auth');
+    const collabs: UserProfile[] = rawCollabs ? JSON.parse(rawCollabs) : [];
+    const idx = collabs.findIndex((c) => c.email?.toLowerCase() === params.email.toLowerCase());
+    if (idx === -1) {
+      throw new Error('No hay una sesión de Firebase Auth activa para cambiar la contraseña. Vuelve a iniciar sesión.');
+    }
+    if (collabs[idx].password && collabs[idx].password !== params.currentPassword) {
+      throw new Error('La contraseña actual es incorrecta.');
+    }
+    collabs[idx].password = params.newPassword;
+    collabs[idx].mustChangePassword = false;
+    localStorage.setItem('bodega_all_collaborators_auth', JSON.stringify(collabs));
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    await Promise.all([
+      setDoc(doc(db, 'users', params.uid), { mustChangePassword: false, updatedAt: nowIso }, { merge: true }),
+      setDoc(doc(db, 'profiles', params.uid), { mustChangePassword: false, updatedAt: nowIso }, { merge: true })
+    ]);
+  } catch {
+    // ignore if offline
+  }
+
+  saveLocalSecurityState(params.uid, { ...secState, mustChangePassword: false });
+
+  // Sync collaborator password cache if present
+  try {
+    const rawCollabs = localStorage.getItem('bodega_all_collaborators_auth');
+    if (rawCollabs) {
+      const collabs: UserProfile[] = JSON.parse(rawCollabs);
+      const idx = collabs.findIndex((c) => c.email?.toLowerCase() === params.email.toLowerCase());
+      if (idx !== -1) {
+        collabs[idx].password = params.newPassword;
+        collabs[idx].mustChangePassword = false;
+        localStorage.setItem('bodega_all_collaborators_auth', JSON.stringify(collabs));
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function completeForcedPasswordChange(params: {
+  uid: string;
+  email: string;
+  currentTempPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  if (!params.newPassword || params.newPassword.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+  if (params.newPassword === params.currentTempPassword) {
+    throw new Error('Por seguridad, la nueva contraseña debe ser diferente a la contraseña provisional.');
+  }
+
+  const firebaseUser = auth.currentUser;
+  if (firebaseUser && firebaseUser.email) {
+    if (params.currentTempPassword) {
+      const cred = EmailAuthProvider.credential(firebaseUser.email, params.currentTempPassword);
+      await reauthenticateWithCredential(firebaseUser, cred).catch(() => {});
+    }
+    await updatePassword(firebaseUser, params.newPassword);
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    await Promise.all([
+      setDoc(doc(db, 'users', params.uid), { mustChangePassword: false, updatedAt: nowIso }, { merge: true }),
+      setDoc(doc(db, 'profiles', params.uid), { mustChangePassword: false, updatedAt: nowIso }, { merge: true })
+    ]);
+  } catch (e) {
+    console.warn('Could not clear mustChangePassword flag in Firestore:', e);
+  }
+
+  const secState = await getUserSecurityState(params.uid);
+  saveLocalSecurityState(params.uid, { ...secState, mustChangePassword: false });
+
+  const session = getActiveStoredSession();
+  if (session && session.profile) {
+    saveActiveStoredSession({
+      ...session,
+      profile: { ...session.profile, mustChangePassword: false }
+    });
+  }
+}
+
+export async function requestProvisionalPassword(
+  email: string,
+  channel: 'email' | 'whatsapp' | 'auto' = 'auto'
+): Promise<{ ok: boolean; message: string }> {
+  const resp = await fetch('/api/auth/request-temp-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim().toLowerCase(), channel })
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || 'No se pudo generar la contraseña provisional.');
+  }
+  return { ok: true, message: data.message };
+}
+
+export async function adminAssignTempPassword(params: {
+  email: string;
+  uid?: string;
+  orgId?: string;
+  customPassword?: string;
+}): Promise<{ tempPassword: string; email: string }> {
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+  const resp = await fetch('/api/admin/temp-password', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+    },
+    body: JSON.stringify(params)
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || 'No se pudo asignar la contraseña provisional.');
+  }
+  return { tempPassword: data.tempPassword, email: data.email };
 }
 

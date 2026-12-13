@@ -4,6 +4,12 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { processSaleWithGemini } from './src/server/parseSaleLogic.ts';
 import { processInvoiceWithGemini } from './src/server/parseInvoiceLogic.ts';
+import {
+  handleAdminResetTempPassword,
+  handleRequestTempPassword,
+  handleTwoFactorAction,
+} from './src/server/securityLogic.ts';
+import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
 
 dotenv.config();
 
@@ -32,6 +38,47 @@ app.post(['/api/gemini/parse-invoice', '/api/openai/parse-invoice'], async (req,
     res.json(result);
   } catch (error) {
     res.status(500).json({ error: String(error), fallback: true });
+  }
+});
+
+// Security: Admin Provisional Password
+app.post('/api/admin/temp-password', async (req, res) => {
+  try {
+    const result = await handleAdminResetTempPassword(req.body || {}, req.headers.authorization);
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
+  }
+});
+
+// Security: Self-Service Provisional Password Request
+app.post('/api/auth/request-temp-password', async (req, res) => {
+  try {
+    const result = await handleRequestTempPassword(req.body || {});
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
+  }
+});
+
+// Security: 2FA Setup / Verify / Disable
+app.post('/api/auth/2fa', async (req, res) => {
+  try {
+    const result = await handleTwoFactorAction(req.body || {}, req.headers.authorization);
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
+  }
+});
+
+// Webhook: WhatsApp + Make.com automated sale registration
+app.post('/api/webhooks/whatsapp-sale', async (req, res) => {
+  try {
+    const secret = req.header('x-webhook-secret');
+    const result = await handleWhatsAppSaleWebhook(req.body || {}, secret);
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
   }
 });
 

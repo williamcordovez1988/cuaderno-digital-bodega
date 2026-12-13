@@ -11,6 +11,9 @@ import {
   where,
   limit
 } from 'firebase/firestore';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword, updateProfile, signOut } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { db, auth } from './config';
 import { handleFirestoreError, OperationType } from './errors';
 import { Product, Customer, Sale, LedgerEntry, BodegaSettings, UserProfile, isTrialPlan, Organization, OrganizationAdminRecord, LEGACY_DUMMY_IDS } from './types';
@@ -774,18 +777,42 @@ export async function createCollaborator(
 ): Promise<UserProfile> {
   const targetOrg = orgId || activeOrganizationId || 'default';
   const keys = getTenantStorageKeys(targetOrg);
-
+  const cleanEmail = data.email.trim().toLowerCase();
+  const cleanPassword = (data.password || '123456').trim();
   const assignedRole = data.rol === 'administrador' ? 'administrador' : 'empleado';
-  const profileId = `user-emp-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+
+  let profileId = `user-emp-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+
+  // Create real Firebase Auth user via isolated secondary app so the Owner stays logged in
+  if (cleanPassword.length >= 6 && cleanEmail.includes('@')) {
+    const secondaryAppName = `CollabCreate-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+    const secondaryAuth = getAuth(secondaryApp);
+    try {
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPassword);
+      profileId = cred.user.uid;
+      if (data.nombre.trim()) {
+        await updateProfile(cred.user, { displayName: data.nombre.trim() }).catch(() => {});
+      }
+      await signOut(secondaryAuth).catch(() => {});
+    } catch (authErr: any) {
+      console.warn('Secondary Auth creation for collaborator fallback to local profile:', authErr?.code || authErr);
+    } finally {
+      await deleteApp(secondaryApp).catch(() => {});
+    }
+  }
+
+  const nowIso = new Date().toISOString();
   const newProfile: UserProfile = {
     id: profileId,
     user_id: profileId,
     organization_id: targetOrg,
     rol: assignedRole,
     nombre: data.nombre.trim(),
-    email: data.email.trim().toLowerCase(),
-    password: data.password || '123456',
-    fecha_creacion: new Date().toISOString()
+    email: cleanEmail,
+    password: cleanPassword,
+    fecha_creacion: nowIso,
+    updatedAt: nowIso
   };
 
   const list = getLocal<UserProfile[]>(keys.COLLABORATORS, []);
@@ -807,7 +834,22 @@ export async function createCollaborator(
 
   if (auth.currentUser) {
     try {
-      await setDoc(doc(db, PROFILES_COLLECTION, profileId), newProfile);
+      await Promise.all([
+        setDoc(doc(db, PROFILES_COLLECTION, profileId), newProfile, { merge: true }),
+        setDoc(doc(db, 'users', profileId), {
+          uid: profileId,
+          id: profileId,
+          email: cleanEmail,
+          displayName: data.nombre.trim(),
+          nombre: data.nombre.trim(),
+          organization_id: targetOrg,
+          organizationId: targetOrg,
+          rol: assignedRole,
+          role: assignedRole,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }, { merge: true })
+      ]);
     } catch (e) {
       console.warn('Error saving collaborator profile to Firestore:', e);
     }
@@ -1487,6 +1529,97 @@ export async function getAllOrganizationsForAdmin(): Promise<OrganizationAdminRe
   const finalRecords = Array.from(finalMap.values());
   localStorage.setItem(SAAS_ORGANIZATIONS_REGISTRY_KEY, JSON.stringify(finalRecords));
   return finalRecords;
+}
+
+export async function updateOrganizationInfo(
+  orgId: string,
+  updates: {
+    nombre_negocio: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPhone?: string;
+    direccion?: string;
+  }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const cleanName = updates.nombre_negocio.trim();
+  const cleanOwner = updates.ownerName.trim();
+  const cleanEmail = updates.ownerEmail.trim().toLowerCase();
+  const cleanPhone = (updates.ownerPhone || '').trim();
+  const cleanAddress = (updates.direccion || '').trim();
+
+  const orgUpdates: Record<string, any> = {
+    nombre_negocio: cleanName,
+    ownerName: cleanOwner,
+    ownerEmail: cleanEmail,
+    ownerPhone: cleanPhone,
+    telefono: cleanPhone,
+    direccion: cleanAddress,
+    updatedAt: nowIso
+  };
+
+  // 1. Update local SAAS registry cache
+  try {
+    const raw = localStorage.getItem(SAAS_ORGANIZATIONS_REGISTRY_KEY);
+    const records: OrganizationAdminRecord[] = raw ? JSON.parse(raw) : [];
+    const idx = records.findIndex((r) => r.id === orgId);
+    if (idx >= 0) {
+      records[idx] = { ...records[idx], ...orgUpdates };
+      localStorage.setItem(SAAS_ORGANIZATIONS_REGISTRY_KEY, JSON.stringify(records));
+    }
+
+    const rawSession = localStorage.getItem('bodega_active_session');
+    if (rawSession) {
+      const session = JSON.parse(rawSession);
+      if (session.organization && session.organization.id === orgId) {
+        session.organization = { ...session.organization, ...orgUpdates };
+        localStorage.setItem('bodega_active_session', JSON.stringify(session));
+      }
+    }
+  } catch (e) {
+    console.warn('Failed updating local org info cache:', e);
+  }
+
+  // 2. Update Firestore organizations/{orgId} and settings/{orgId}
+  try {
+    await Promise.all([
+      setDoc(doc(db, ORGANIZATIONS_COLLECTION, orgId), orgUpdates, { merge: true }),
+      setDoc(
+        doc(db, 'settings', orgId),
+        {
+          organization_id: orgId,
+          bodegaName: cleanName,
+          ownerPhone: cleanPhone,
+          cashierName: cleanOwner,
+          lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })
+        },
+        { merge: true }
+      )
+    ]);
+
+    // 3. Sync owner profile/user docs for this organization
+    const profSnap = await getDocs(
+      query(collection(db, PROFILES_COLLECTION), where('organization_id', '==', orgId))
+    );
+    for (const p of profSnap.docs) {
+      const pData = p.data();
+      if (pData.rol === 'dueño' || pData.rol === 'dueno') {
+        await setDoc(
+          doc(db, PROFILES_COLLECTION, p.id),
+          {
+            nombre: cleanOwner,
+            email: cleanEmail,
+            telefono: cleanPhone,
+            updatedAt: nowIso
+          },
+          { merge: true }
+        );
+      }
+    }
+  } catch (e) {
+    console.warn('Failed persisting organization info update to Firestore:', e);
+    throw e;
+  }
 }
 
 export async function updateOrganizationPlanAndStatus(

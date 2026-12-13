@@ -55,7 +55,8 @@ import {
   AuthSession,
   getActiveStoredSession,
   saveActiveStoredSession,
-  clearActiveStoredSession
+  clearActiveStoredSession,
+  getUserSecurityState
 } from './firebase/authService';
 import { Header } from './components/Header';
 import { RegistroDiario } from './components/RegistroDiario';
@@ -73,6 +74,8 @@ import { LandingPage } from './components/LandingPage';
 import { MasterAdminView } from './components/MasterAdminView';
 import { PaywallModal } from './components/PaywallModal';
 import { DirectPaymentModal } from './components/DirectPaymentModal';
+import { ProfileSecurityModal } from './components/ProfileSecurityModal';
+import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import { Toast } from './components/Toast';
 import {
   initExchangeRateScheduler,
@@ -121,6 +124,9 @@ export default function App() {
   const [isPaywallOpen, setIsPaywallOpen] = useState(false);
   const [isDirectPaymentOpen, setIsDirectPaymentOpen] = useState(false);
   const [directPaymentPlan, setDirectPaymentPlan] = useState<'pro' | 'premium'>('pro');
+  const [isProfileSecurityOpen, setIsProfileSecurityOpen] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
+  const [tempPasswordEntered, setTempPasswordEntered] = useState('');
   const [paywallOptions, setPaywallOptions] = useState<{
     reason?: 'products_limit' | 'invoice_ai_limit';
     title?: string;
@@ -222,6 +228,11 @@ export default function App() {
             profile: session.profile,
             organization: session.organization
           });
+
+          const sec = await getUserSecurityState(user.uid);
+          if (sec.mustChangePassword || session.profile?.mustChangePassword) {
+            setMustChangePassword(true);
+          }
         } catch (error) {
           console.error('Error loading tenant session:', error);
         }
@@ -428,7 +439,7 @@ export default function App() {
   }, [customers, userProfile, organization, products]);
 
   // Handler: Auth Success from AuthView
-  const handleAuthSuccess = (session: AuthSession) => {
+  const handleAuthSuccess = async (session: AuthSession, enteredPassword?: string) => {
     const isSuper = isSuperAdmin(session.user?.email || session.profile?.email);
     const isPending = !isSuper && (
       session.organization?.status === 'pendiente_pago' ||
@@ -455,6 +466,16 @@ export default function App() {
     setUserProfile(session.profile);
     setOrganization(session.organization);
     setActiveOrganizationId(session.organization.id);
+
+    const sec = await getUserSecurityState(session.user.uid);
+    if (sec.mustChangePassword || session.profile?.mustChangePassword) {
+      setTempPasswordEntered(enteredPassword || '');
+      setMustChangePassword(true);
+    } else {
+      setMustChangePassword(false);
+      setTempPasswordEntered('');
+    }
+
     navigate('/');
   };
 
@@ -470,6 +491,9 @@ export default function App() {
     setCustomers([]);
     setSales([]);
     setLedgerEntries([]);
+    setMustChangePassword(false);
+    setTempPasswordEntered('');
+    setIsProfileSecurityOpen(false);
     navigate('/login');
     showToast('Sesión cerrada correctamente');
   };
@@ -731,6 +755,28 @@ export default function App() {
     );
   }
 
+  // Enforce mandatory password change when user signed in with a provisional password
+  if (mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5]">
+        <ForcePasswordChangeModal
+          isOpen={true}
+          userId={currentUser.uid}
+          userEmail={currentUser.email || userProfile?.email || ''}
+          userName={userProfile?.nombre || currentUser.displayName || 'Usuario'}
+          tempPasswordUsed={tempPasswordEntered}
+          onSuccess={() => {
+            setMustChangePassword(false);
+            setTempPasswordEntered('');
+          }}
+          onLogout={handleLogout}
+          onShowToast={showToast}
+        />
+        <Toast message={toastMessage} icon={toastIcon} />
+      </div>
+    );
+  }
+
   // Master Admin Route (/master-admin): Strictly restricted to Super Admin (William Cordovez)
   if (currentPath === '/master-admin') {
     if (isSuperAdmin(currentUser?.email || userProfile?.email)) {
@@ -742,6 +788,17 @@ export default function App() {
               navigate('/');
               setCurrentTab('registro');
             }}
+            onOpenProfileSecurity={() => setIsProfileSecurityOpen(true)}
+            onShowToast={showToast}
+          />
+          <ProfileSecurityModal
+            isOpen={isProfileSecurityOpen}
+            onClose={() => setIsProfileSecurityOpen(false)}
+            userId={currentUser.uid}
+            userEmail={currentUser.email || userProfile?.email || ''}
+            userName={userProfile?.nombre || currentUser.displayName || 'Super Admin'}
+            userProfile={userProfile}
+            organization={organization}
             onShowToast={showToast}
           />
           <Toast message={toastMessage} icon={toastIcon} />
@@ -833,6 +890,7 @@ export default function App() {
         onLogout={handleLogout}
         onNavigateLanding={() => navigate('/landing')}
         onNavigateMasterAdmin={() => navigate('/master-admin')}
+        onOpenProfileSecurity={() => setIsProfileSecurityOpen(true)}
         onShowToast={showToast}
       />
 
@@ -1051,6 +1109,18 @@ export default function App() {
           setIsDirectPaymentOpen(false);
           showToast('¡Reporte enviado por WhatsApp! El Creador verificará y activará tu cuenta.', 'chat');
         }}
+      />
+
+      {/* Profile, Password & 2FA Security Modal (Available to ALL roles) */}
+      <ProfileSecurityModal
+        isOpen={isProfileSecurityOpen}
+        onClose={() => setIsProfileSecurityOpen(false)}
+        userId={currentUser.uid}
+        userEmail={currentUser.email || userProfile?.email || ''}
+        userName={userProfile?.nombre || currentUser.displayName || settings.cashierName || 'Usuario'}
+        userProfile={userProfile}
+        organization={organization}
+        onShowToast={showToast}
       />
 
       {/* Toast Notification */}

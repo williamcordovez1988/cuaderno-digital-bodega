@@ -35,42 +35,67 @@ service cloud.firestore {
       );
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email in ['williamcordovezcn@gmail.com', 'williamcordovez@gmail.com'] ||
+        (exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+         getProfile().email in ['williamcordovezcn@gmail.com', 'williamcordovez@gmail.com'])
+      );
+    }
+
     // Organizations
     match /organizations/{orgId} {
-      // Allow read if user belongs to this org
+      // Allow read if user belongs to this org or is Super Admin
       allow read: if isSignedIn() && (
+        isSuperAdmin() ||
         (exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
          getProfile().organization_id == orgId)
       );
-      // Allow create during new business registration
-      allow create: if isSignedIn() && isValidId(orgId);
-      // Allow update if member of org with owner permissions
-      allow update: if isMemberOf(orgId) && isOwnerRole();
-      allow delete: if false;
+      // Allow create during new business registration or by Super Admin
+      allow create: if isSignedIn() && (isValidId(orgId) || isSuperAdmin());
+      // Allow update if member of org with owner permissions or Super Admin
+      allow update: if isSuperAdmin() || (isMemberOf(orgId) && isOwnerRole());
+      allow delete: if isSuperAdmin();
+    }
+
+    // Users
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
+      allow write: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
+    }
+
+    // User Security (2FA TOTP & backup codes) - strict owner or Super Admin only
+    match /user_security/{userId} {
+      allow read, write: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
     }
 
     // Profiles - strictly controlled by RBAC
     match /profiles/{profileId} {
-      // User can read their own profile, or colleagues in the same org
+      // User can read their own profile, colleagues in the same org, or Super Admin
       allow read: if isSignedIn() && (
+        isSuperAdmin() ||
         request.auth.uid == profileId ||
         (exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
          resource.data.organization_id == getProfile().organization_id)
       );
-      // Self registration or Owner creating a team member with valid role
+      // Self registration, Owner creating a team member with valid role, or Super Admin
       allow create: if isSignedIn() && (
+        isSuperAdmin() ||
         (request.auth.uid == profileId && isValidRole(request.resource.data.rol)) ||
         (isOwnerRole() && request.resource.data.organization_id == getProfile().organization_id && isValidRole(request.resource.data.rol))
       );
-      // Self update non-role fields, or Owner updating team member roles/data
+      // Self update non-role fields, Owner updating team member roles/data, or Super Admin
       allow update: if isSignedIn() && (
+        isSuperAdmin() ||
         (request.auth.uid == profileId && (request.resource.data.rol == resource.data.rol || isOwnerRole())) ||
         (isOwnerRole() && resource.data.organization_id == getProfile().organization_id && isValidRole(request.resource.data.rol))
       );
-      // Only Owner can delete collaborator profiles
-      allow delete: if isOwnerRole() && 
-                    resource.data.organization_id == getProfile().organization_id && 
-                    resource.data.rol != 'dueño' && resource.data.rol != 'dueno';
+      // Only Owner or Super Admin can delete collaborator profiles
+      allow delete: if isSuperAdmin() || (
+        isOwnerRole() && 
+        resource.data.organization_id == getProfile().organization_id && 
+        resource.data.rol != 'dueño' && resource.data.rol != 'dueno'
+      );
     }
 
     // Products - strictly isolated by organization_id
@@ -105,17 +130,19 @@ service cloud.firestore {
       allow delete: if isSignedIn() && (resource.data.organization_id == getProfile().organization_id);
     }
 
-    // Settings - isolated per organization
+    // Settings - isolated per organization (or Super Admin)
     match /settings/{settingId} {
       allow read: if isSignedIn() && (
+        isSuperAdmin() ||
         settingId == getProfile().organization_id ||
         resource.data.organization_id == getProfile().organization_id
       );
       allow create, update: if isSignedIn() && (
+        isSuperAdmin() ||
         settingId == getProfile().organization_id ||
         request.resource.data.organization_id == getProfile().organization_id
       );
-      allow delete: if false;
+      allow delete: if isSuperAdmin();
     }
   }
 }

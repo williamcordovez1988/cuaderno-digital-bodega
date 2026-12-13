@@ -114,6 +114,11 @@ export interface UserProfile {
   password?: string;
   telefono?: string;
   fecha_creacion?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorMethod?: 'totp';
+  mustChangePassword?: boolean;
+  tempPasswordAssignedAt?: string;
+  updatedAt?: string;
 }
 
 export interface Product {

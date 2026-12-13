@@ -19,6 +19,7 @@ interface HeaderProps {
   onLogout?: () => void;
   onNavigateLanding?: () => void;
   onNavigateMasterAdmin?: () => void;
+  onOpenProfileSecurity?: () => void;
   onShowToast: (msg: string, icon?: string) => void;
 }
 
@@ -34,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   onLogout,
   onNavigateLanding,
   onNavigateMasterAdmin,
+  onOpenProfileSecurity,
   onShowToast
 }) => {
   const [isAuthLoading, setIsAuthLoading] = useState(false);
@@ -231,24 +233,30 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* Grupo Elegante: Perfil de Usuario ('Dueño') + Cerrar Sesión */}
-            <div className="flex items-center gap-1.5 sm:gap-2 bg-[#FAF8F5] border border-[#dbc2b0]/40 rounded-xl p-1 sm:pl-2.5 sm:pr-1.5 shadow-2xs">
+            {/* Grupo Elegante: Perfil de Usuario (Clic para Contraseña & 2FA) + Cerrar Sesión */}
+            <div className="flex items-center gap-1.5 sm:gap-2 bg-[#FAF8F5] border border-[#dbc2b0]/40 rounded-xl p-1 sm:pl-2 sm:pr-1.5 shadow-2xs">
               
-              {/* Avatar + Nombre y Rol */}
-              <div className="flex items-center gap-2 min-w-0">
+              {/* Avatar + Nombre y Rol (Clickable -> Mi Perfil y Seguridad) */}
+              <button
+                type="button"
+                onClick={onOpenProfileSecurity}
+                title="Mi Perfil: Cambiar Contraseña y Configurar Autenticador (2FA)"
+                className="flex items-center gap-2 min-w-0 rounded-lg px-1 py-0.5 hover:bg-[#ffdcc3]/35 transition-colors cursor-pointer text-left"
+              >
                 <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-gradient-to-br from-[#8d4b00] to-[#b15f00] text-white flex items-center justify-center font-black text-xs shadow-2xs shrink-0 select-none">
                   {userInitial}
                 </div>
                 <div className="hidden sm:flex flex-col text-left leading-tight min-w-0">
-                  <span className="text-xs font-bold text-[#111c2d] truncate max-w-[90px] md:max-w-[130px] lg:max-w-[150px]">
+                  <span className="text-xs font-bold text-[#111c2d] truncate max-w-[90px] md:max-w-[130px] lg:max-w-[150px] flex items-center gap-1">
                     {userName}
+                    <span className="material-symbols-outlined text-[13px] text-[#006c4a]">verified_user</span>
                   </span>
                   <span className="text-[10px] font-semibold text-[#8d4b00] flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#006c4a]" />
-                    {isUserOwner ? 'Dueño' : isUserAdmin ? 'Admin' : 'Empleado'}
+                    {isUserOwner ? 'Dueño' : isUserAdmin ? 'Admin' : 'Bodeguero'}
                   </span>
                 </div>
-              </div>
+              </button>
 
               {/* Botón de Cerrar Sesión (Logout) */}
               {currentUser && (
