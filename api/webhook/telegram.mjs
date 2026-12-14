@@ -217619,20 +217619,86 @@ async function sendTelegramMessage(chatId, htmlText) {
 }
 function detectMessageIntent(rawText) {
   const norm = normalizeStr2(rawText);
-  const hasExplicitInventoryPrefix = /^(agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer)\s+(al\s+)?inventario\b/i.test(norm) || /^(llegaron|llego|recibi|entrada\s+de)\b/i.test(norm);
+  const normClean = norm.replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
+  const hasExplicitInventoryPrefix = /^(agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer)\s+(al\s+)?inventario\b/i.test(normClean) || /^(llegaron|llego|recibi|entrada\s+de)\b/i.test(normClean);
   if (hasExplicitInventoryPrefix) {
     return "inventory_add";
   }
-  const isStockQuery = /^(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay|tengo|tenemos)\b/.test(norm) || /^(stock|inventario|existencia|existencias|precio)\s+(de|del|de\s+la|de\s+los|de\s+las)\b/.test(norm) || /^(que\s+precio\s+tiene|cuanto\s+cuesta|cuanto\s+vale|hay\s+stock\s+de)\b/.test(norm) || /^¿?\s*(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay)/.test(norm);
-  if (isStockQuery) {
+  const hasSaleVerb = /\b(vendi|vende|venta|compro|compre|fiado|fiao|anota|anotale|anotarle|debe|llevo)\b/.test(normClean);
+  const hasInventoryAddVerb = /\b(agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer|llegaron|llego|recibi)\b/.test(normClean);
+  const isSpecificStockQuery = /^(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay|tengo|tenemos)\s+(de|del|de\s+la|de\s+los|de\s+las)\b/.test(
+    normClean
+  ) || /^(?:(?:ver|dime|consultar?|revisar?)\s+)?(stock|inventario|existencia|existencias|precio)\s+(de|del|de\s+la|de\s+los|de\s+las)\s+(?!(?:el\s+|la\s+|mi\s+)?(?:inventario|bodega|almacen|productos)\b)/.test(
+    normClean
+  ) || /^(que\s+precio\s+tiene|cuanto\s+cuesta|cuanto\s+vale|hay\s+stock\s+de)\b/.test(normClean) || /^(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay|tengo|tenemos)\b/.test(normClean) && !/\b(en\s+(el\s+|mi\s+)?inventario|en\s+(la\s+|mi\s+)?bodega|productos)\b/.test(normClean);
+  if (isSpecificStockQuery) {
     return "stock_query";
   }
-  const hasSaleVerb = /\b(vendi|vende|venta|compro|compre|fiado|fiao|anota|anotale|anotarle|debe|llevo)\b/.test(norm);
-  const hasInventoryVerb = /\b(agregar|cargar|subir|sumar|anadir|ingresar|reponer|llegaron|llego|recibi|inventario|mercancia)\b/.test(norm);
-  if (hasInventoryVerb && !hasSaleVerb) {
+  if (!hasSaleVerb && !hasInventoryAddVerb) {
+    const isDirectSummary = /^(el\s+|mi\s+)?inventario(\s+(actual|general|completo|total))?$/.test(normClean) || /^(inventario|existencias|stock)\s+(de|en)\s+(la\s+|mi\s+)?(bodega|almacen|tienda|inventario)$/.test(
+      normClean
+    ) || /^(mis\s+|los\s+|todos\s+los\s+)?productos(\s+(disponibles|en\s+inventario|de\s+la\s+bodega))?$/.test(
+      normClean
+    ) || /^(stock|existencias)(\s+(general|completo|total|actual))?$/.test(normClean);
+    const hasGeneralTarget = /\b(inventario|productos|existencias|almacen|bodega)\b/.test(normClean);
+    const hasGeneralSummaryPhrase = /\b(ver|consulta|consultar|hazme|dame|muestrame|muestra|mostrar|ensen[ae]me|revisar|chequear|chequea|mirar|lista|listado|resumen|reporte|estado|como\s+esta|como\s+va|que\s+(?:me\s+)?queda|que\s+hay|que\s+tengo|que\s+tenemos|que\s+(?:productos|existencias|articulos)\s+(?:tengo|tenemos|hay|quedan|disponibles)|cuales\s+(?:son\s+)?(?:mis\s+|los\s+)?(?:productos|existencias)|cuantos\s+productos)\b/.test(
+      normClean
+    );
+    if (isDirectSummary || hasGeneralTarget && hasGeneralSummaryPhrase) {
+      return "inventory_summary";
+    }
+  }
+  if ((hasInventoryAddVerb || /\b(inventario|mercancia)\b/.test(normClean)) && !hasSaleVerb) {
     return "inventory_add";
   }
   return "sale";
+}
+function formatInventorySummaryMessage(orgName, products, exchangeRate) {
+  if (!products || products.length === 0) {
+    return `\u{1F4E6} El inventario de <b>${escapeHtml(orgName)}</b> est\xE1 vac\xEDo todav\xEDa.
+
+Puedes cargar productos escribiendo:
+\u2022 <i>Agregar inventario: 20 harinas pan a $1.20</i>`;
+  }
+  const sorted = [...products].sort((a, b) => {
+    const stockA = Number(a.currentStock ?? a.stock ?? 0);
+    const stockB = Number(b.currentStock ?? b.stock ?? 0);
+    const hasStockA = stockA > 0 ? 1 : 0;
+    const hasStockB = stockB > 0 ? 1 : 0;
+    if (hasStockA !== hasStockB) {
+      return hasStockB - hasStockA;
+    }
+    return String(a.name || "").localeCompare(String(b.name || ""), "es", { sensitivity: "base" });
+  });
+  const displayLimit = 40;
+  const shown = sorted.slice(0, displayLimit);
+  const totalRefs = sorted.length;
+  const totalUnitsRaw = sorted.reduce(
+    (sum, p) => sum + Math.max(0, Number(p.currentStock ?? p.stock ?? 0)),
+    0
+  );
+  const totalUnits = Number.isInteger(totalUnitsRaw) ? totalUnitsRaw : Number(totalUnitsRaw.toFixed(2));
+  const lines = shown.map((p) => {
+    const stockVal = Number(p.currentStock ?? p.stock ?? 0);
+    const priceUSD = Number(p.priceUSD ?? p.price ?? 0);
+    const priceBs = p.pricingType === "fixed_bs" && Number(p.fixedPriceBs) > 0 ? Number(p.fixedPriceBs) : Number((priceUSD * exchangeRate).toFixed(2));
+    const priceBsStr = priceBs.toLocaleString("es-VE", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    const statusBadge = stockVal <= 0 ? " \u274C <i>Agotado</i>" : stockVal <= 3 ? " \u26A0\uFE0F <i>Bajo</i>" : "";
+    return `\u2022 <b>${escapeHtml(String(p.name || "Producto"))}</b>: ${stockVal} uds \u2014 $${priceUSD.toFixed(2)} (Bs. ${priceBsStr})${statusBadge}`;
+  });
+  let message2 = `\u{1F4E6} <b>Inventario actual \u2014 ${escapeHtml(orgName)}</b>
+${lines.join("\n")}`;
+  if (totalRefs > displayLimit) {
+    message2 += `
+<i>...y ${totalRefs - displayLimit} productos m\xE1s.</i>`;
+  }
+  message2 += `
+
+\u{1F4CA} <b>Total:</b> ${totalRefs} referencias \u2022 ${totalUnits} unidades en almac\xE9n`;
+  return message2;
 }
 function extractStockQueryTerm(rawText) {
   return normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(
@@ -217873,17 +217939,25 @@ Escribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ej
     const orgDoc = orgQuery.docs[0];
     const orgId = orgDoc.id;
     const orgName = (orgDoc.data()?.nombre_negocio || "Mi Bodega").toString();
-    const [productsSnap, customersSnap, settingsSnap, salesSnap] = await Promise.all([
+    const intent = detectMessageIntent(rawText);
+    const [productsSnap, settingsSnap, customersSnap, salesSnap] = await Promise.all([
       adminDb.collection("products").where("organization_id", "==", orgId).get(),
-      adminDb.collection("customers").where("organization_id", "==", orgId).get(),
       adminDb.collection("settings").doc(orgId).get(),
-      adminDb.collection("sales").where("organization_id", "==", orgId).get()
+      intent === "sale" ? adminDb.collection("customers").where("organization_id", "==", orgId).get() : Promise.resolve(null),
+      intent === "sale" ? adminDb.collection("sales").where("organization_id", "==", orgId).get() : Promise.resolve(null)
     ]);
     const products = productsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const customers = customersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const customers = customersSnap ? customersSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
     const settings = settingsSnap.exists ? settingsSnap.data() : {};
     const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
-    const intent = detectMessageIntent(rawText);
+    if (intent === "inventory_summary") {
+      const summaryHtml = formatInventorySummaryMessage(orgName, products, exchangeRate);
+      await sendTelegramMessage(chatId, summaryHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: "inventory_summary", orgId, productCount: products.length }
+      };
+    }
     if (intent === "stock_query") {
       const searchTerm = extractStockQueryTerm(rawText);
       const matches = searchTerm ? products.filter((p) => {
@@ -218048,6 +218122,7 @@ Prueba escribiendo as\xED:
 \u2022 <i>Vend\xED 2 harinas pan y 1 aceite</i>
 \u2022 <i>Fiado a Pedro 3 refrescos</i>
 \u2022 <i>Agregar inventario: 20 harinas pan a $1.20</i>
+\u2022 <i>Ver inventario</i>
 \u2022 <i>\xBFCu\xE1nto queda de harina pan?</i>`
       );
       return { status: 200, body: { ok: false, reason: "no_items_detected" } };
@@ -218095,7 +218170,7 @@ Prueba escribiendo as\xED:
     const isFiado = paymentMethod === "fiado" || isCreditOrDebt;
     const customerName = (detectedCustomerName || (isFiado ? "Cliente Fiado" : "Consumidor Final")).trim();
     let maxTicket = 0;
-    salesSnap.docs.forEach((s2) => {
+    salesSnap?.docs.forEach((s2) => {
       const t2 = Number(s2.data()?.ticketNumber || 0);
       if (t2 > maxTicket) maxTicket = t2;
     });
