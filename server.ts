@@ -11,6 +11,7 @@ import {
 } from './src/server/securityLogic.ts';
 import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
 import { handleManageStaffUser } from './src/server/staffLogic.ts';
+import { handleTelegramWebhook } from './src/server/telegramLogic.ts';
 
 dotenv.config();
 
@@ -87,6 +88,17 @@ app.post('/api/webhooks/whatsapp-sale', async (req, res) => {
 app.post('/api/org/staff', async (req, res) => {
   try {
     const result = await handleManageStaffUser(req.body || {}, req.headers.authorization);
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
+  }
+});
+
+// Webhook: Direct Telegram Bot API
+app.post('/api/webhook/telegram', async (req, res) => {
+  try {
+    const secret = req.header('x-telegram-bot-api-secret-token');
+    const result = await handleTelegramWebhook(req.body || {}, secret);
     res.status(result.status).json(result.body);
   } catch (error: any) {
     res.status(500).json({ ok: false, error: error?.message || String(error) });

@@ -588,6 +588,80 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Card: Bot de Telegram (Registro por Chat) */}
+          {(() => {
+            const organizationId = organization?.id || '';
+            const botUsername = (import.meta as any).env?.VITE_TELEGRAM_BOT_USERNAME || 'lidasnacks_bot';
+            const telegramUrl = `https://t.me/${botUsername}?start=${organizationId}`;
+            const connectedChatsCount = Array.isArray(organization?.telegramChatIds)
+              ? organization.telegramChatIds.length
+              : 0;
+
+            return (
+              <div className="bg-white p-5 rounded-2xl border border-[#E8E2D8] shadow-xs space-y-3.5">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E8E2D8]">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-[#e0f2fe] text-[#0284c7] flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[20px]">send</span>
+                    </div>
+                    <div>
+                      <h2 className="text-sm sm:text-base font-extrabold text-[#111c2d]">
+                        Bot de Telegram (Registro por Chat)
+                      </h2>
+                      <p className="text-[11px] text-[#554336]">
+                        Anota ventas y fiados enviando mensajes a @{botUsername}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase shrink-0 ${
+                      connectedChatsCount > 0
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-[#f0f3ff] text-[#554336]'
+                    }`}
+                  >
+                    {connectedChatsCount > 0
+                      ? `${connectedChatsCount} ${connectedChatsCount === 1 ? 'chat activo' : 'chats activos'}`
+                      : 'Sin vincular'}
+                  </span>
+                </div>
+
+                <p className="text-xs text-[#554336] leading-relaxed">
+                  Tanto tú como tus administradores y cajeros pueden abrir este enlace y presionar{' '}
+                  <strong>Iniciar</strong> en Telegram para registrar ventas al instante (ej.{' '}
+                  <em>&quot;Vendí 2 harinas pan y 1 aceite&quot;</em>).
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={telegramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`flex-1 min-w-[180px] py-2.5 px-4 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-black shadow-xs transition-all flex items-center justify-center gap-2 ${
+                      !organizationId ? 'pointer-events-none opacity-50' : ''
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[17px]">smart_toy</span>
+                    <span>Conectar Telegram</span>
+                  </a>
+
+                  <button
+                    type="button"
+                    disabled={!organizationId}
+                    onClick={() => {
+                      navigator.clipboard.writeText(telegramUrl);
+                      onShowToast('Enlace de Telegram copiado para compartir con tu equipo', 'content_copy');
+                    }}
+                    className="py-2.5 px-3.5 rounded-xl bg-[#FAF8F5] hover:bg-[#f0f3ff] border border-[#dbc2b0]/60 text-[#111c2d] text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">content_copy</span>
+                    <span>Copiar enlace</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* RIGHT COLUMN: Gestión de Colaboradores & Permisos RBAC (5 Cols) */}

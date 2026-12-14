@@ -20,6 +20,7 @@ export interface Organization {
   planExpiresAt?: string;
   productsCount?: number;
   paymentNotes?: string;
+  telegramChatIds?: string[];
 }
 
 export const LEGACY_DUMMY_IDS = [

@@ -23,6 +23,10 @@ const entries = [
     in: 'src/server/handlers/manageStaffUser.ts',
     out: 'api/org/staff.mjs',
   },
+  {
+    in: 'src/server/handlers/telegramWebhook.ts',
+    out: 'api/webhook/telegram.mjs',
+  },
 ];
 
 async function run() {

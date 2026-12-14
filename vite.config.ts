@@ -12,6 +12,7 @@ import {
 } from './src/server/securityLogic.ts';
 import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
 import { handleManageStaffUser } from './src/server/staffLogic.ts';
+import { handleTelegramWebhook } from './src/server/telegramLogic.ts';
 
 dotenv.config();
 
@@ -126,6 +127,18 @@ export default defineConfig(() => {
                 const payload = await readJsonBody(req);
                 const authHeader = (req.headers['authorization'] || req.headers['Authorization']) as string | undefined;
                 const result = await handleManageStaffUser(payload, authHeader);
+                sendJson(res, result.status, result.body);
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: String(err) });
+              }
+              return;
+            }
+
+            if (req.url === '/api/webhook/telegram' && req.method === 'POST') {
+              try {
+                const payload = await readJsonBody(req);
+                const secret = (req.headers['x-telegram-bot-api-secret-token'] || req.headers['X-Telegram-Bot-Api-Secret-Token']) as string | undefined;
+                const result = await handleTelegramWebhook(payload, secret);
                 sendJson(res, result.status, result.body);
               } catch (err) {
                 sendJson(res, 500, { ok: false, error: String(err) });

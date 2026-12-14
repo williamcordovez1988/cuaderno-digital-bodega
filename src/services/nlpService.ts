@@ -270,7 +270,7 @@ export async function parseSaleTextWithGemini(
       return localResult;
     }
 
-    const data = await res.json();
+    const data: any = await res.json();
     if (data.fallback || !data.items || data.items.length === 0) {
       return localResult;
     }
