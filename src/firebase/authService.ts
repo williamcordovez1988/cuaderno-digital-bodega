@@ -703,7 +703,7 @@ export async function createClientManuallyByAdmin(
   const secondaryAppName = `AdminClientCreation-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
   const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
   const secondaryAuth = getAuth(secondaryApp);
-  const secondaryDb = getFirestore(secondaryApp, (firebaseConfig as any).firestoreDatabaseId);
+  const secondaryDb = getFirestore(secondaryApp);
 
   let newUserId = '';
   try {

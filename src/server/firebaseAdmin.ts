@@ -1,27 +1,10 @@
 import { initializeApp, getApps, cert, App } from 'firebase-admin/app';
 import { getAuth, Auth, DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore, Firestore } from 'firebase-admin/firestore';
-import fs from 'fs';
-import path from 'path';
 
 let cachedApp: App | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
-
-function loadFirestoreDatabaseId(): string {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (parsed.firestoreDatabaseId) {
-        return parsed.firestoreDatabaseId;
-      }
-    }
-  } catch {
-    // fallback below
-  }
-  return process.env.FIREBASE_DATABASE_ID || 'ai-studio-a159ed87-266d-45b7-b152-d29c380e706f';
-}
 
 export function isAdminSdkConfigured(): boolean {
   return Boolean(
@@ -48,7 +31,7 @@ export function getAdminApp(): App | null {
       const serviceAccount = JSON.parse(serviceAccountRaw);
       cachedApp = initializeApp({
         credential: cert(serviceAccount),
-        projectId: serviceAccount.project_id,
+        projectId: serviceAccount.project_id || 'cuaderno-bodega-prod',
       });
       return cachedApp;
     }
@@ -70,7 +53,9 @@ export function getAdminApp(): App | null {
     }
 
     if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-      cachedApp = initializeApp();
+      cachedApp = initializeApp({
+        projectId: process.env.FIREBASE_PROJECT_ID || 'cuaderno-bodega-prod',
+      });
       return cachedApp;
     }
   } catch (err) {
@@ -92,8 +77,7 @@ export function getAdminDb(): Firestore | null {
   if (cachedDb) return cachedDb;
   const app = getAdminApp();
   if (!app) return null;
-  const databaseId = loadFirestoreDatabaseId();
-  cachedDb = getFirestore(app, databaseId);
+  cachedDb = getFirestore(app);
   return cachedDb;
 }
 
