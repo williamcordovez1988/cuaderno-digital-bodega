@@ -1,4 +1,5 @@
 import { FieldValue } from 'firebase-admin/firestore';
+import { GoogleGenAI, Type } from '@google/genai';
 import { getAdminDb, isAdminSdkConfigured } from './firebaseAdmin.ts';
 import { processSaleWithGemini, ParseSaleResponse } from './parseSaleLogic.ts';
 import { parseSaleTextLocally } from '../services/nlpService.ts';
@@ -15,8 +16,19 @@ function markInMemoryProcessed(updateId: number): void {
   }
 }
 
-function escapeMarkdown(text: string): string {
-  return (text || '').replace(/([_*`\[])/g, '\\$1');
+function escapeHtml(text: string): string {
+  return (text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function stripHtmlTags(text: string): string {
+  return (text || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
 }
 
 function normalizeStr(str: string): string {
@@ -27,7 +39,63 @@ function normalizeStr(str: string): string {
     .trim();
 }
 
-async function sendTelegramMessage(chatId: number | string, text: string): Promise<void> {
+function singularizeToken(word: string): string {
+  if (word.length > 4 && word.endsWith('es')) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith('s')) return word.slice(0, -1);
+  return word;
+}
+
+function findMatchingProduct(products: any[], rawName: string, productId?: string): any | undefined {
+  if (productId) {
+    const byId = products.find((p) => p.id === productId);
+    if (byId) return byId;
+  }
+
+  const normQuery = normalizeStr(rawName);
+  if (!normQuery) return undefined;
+
+  const exact = products.find((p) => normalizeStr(p.name) === normQuery || normalizeStr(p.code) === normQuery);
+  if (exact) return exact;
+
+  const qTokens = normQuery
+    .split(/\s+/)
+    .map(singularizeToken)
+    .filter((t) => t.length >= 2);
+
+  let bestMatch: any | undefined;
+  let bestScore = 0;
+
+  for (const prod of products) {
+    const pNorm = normalizeStr(prod.name);
+    if (pNorm.includes(normQuery) || normQuery.includes(pNorm)) {
+      const score = Math.min(pNorm.length, normQuery.length) + 10;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMatch = prod;
+      }
+      continue;
+    }
+
+    const pTokens = pNorm.split(/\s+/).map(singularizeToken);
+    let matches = 0;
+    for (const qt of qTokens) {
+      if (pTokens.some((pt) => pt === qt || pt.includes(qt) || qt.includes(pt))) {
+        matches++;
+      }
+    }
+    if (matches > 0 && matches >= Math.ceil(qTokens.length * 0.6)) {
+      const score = matches * 5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMatch = prod;
+      }
+    }
+  }
+
+  return bestMatch;
+}
+
+async function sendTelegramMessage(chatId: number | string, htmlText: string): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
     console.warn('[Telegram] TELEGRAM_BOT_TOKEN no está configurado.');
@@ -41,20 +109,20 @@ async function sendTelegramMessage(chatId: number | string, text: string): Promi
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId,
-        text,
-        parse_mode: 'Markdown',
+        text: htmlText,
+        parse_mode: 'HTML',
       }),
     });
 
     if (!resp.ok) {
       const errBody = await resp.text().catch(() => '');
-      console.warn('[Telegram] Markdown sendMessage failed, retrying plain text:', resp.status, errBody);
+      console.warn('[Telegram] HTML sendMessage failed, retrying plain text:', resp.status, errBody);
       await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chat_id: chatId,
-          text: text.replace(/[*_`\\]/g, ''),
+          text: stripHtmlTags(htmlText),
         }),
       }).catch(() => {});
     }
@@ -62,6 +130,226 @@ async function sendTelegramMessage(chatId: number | string, text: string): Promi
     console.error('[Telegram] Error enviando mensaje:', err);
   }
 }
+
+// ---------------------------------------------------------------------------
+// INTENT CLASSIFICATION & PARSERS (STOCK QUERY / INVENTORY ADD / SALE)
+// ---------------------------------------------------------------------------
+
+type MessageIntent = 'stock_query' | 'inventory_add' | 'sale';
+
+function detectMessageIntent(rawText: string): MessageIntent {
+  const norm = normalizeStr(rawText);
+
+  // Explicit sale / fiado keywords take priority unless explicitly prefixed with inventario
+  const hasExplicitInventoryPrefix =
+    /^(agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer)\s+(al\s+)?inventario\b/i.test(norm) ||
+    /^(llegaron|llego|recibi|entrada\s+de)\b/i.test(norm);
+
+  if (hasExplicitInventoryPrefix) {
+    return 'inventory_add';
+  }
+
+  // Stock query patterns
+  const isStockQuery =
+    /^(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay|tengo|tenemos)\b/.test(norm) ||
+    /^(stock|inventario|existencia|existencias|precio)\s+(de|del|de\s+la|de\s+los|de\s+las)\b/.test(norm) ||
+    /^(que\s+precio\s+tiene|cuanto\s+cuesta|cuanto\s+vale|hay\s+stock\s+de)\b/.test(norm) ||
+    /^¿?\s*(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay)/.test(norm);
+
+  if (isStockQuery) {
+    return 'stock_query';
+  }
+
+  // Inventory add patterns (e.g. "cargar 10 aceites a 350 bs", "agregar 20 harinas pan a $1.20")
+  const hasSaleVerb =
+    /\b(vendi|vende|venta|compro|compre|fiado|fiao|anota|anotale|anotarle|debe|llevo)\b/.test(norm);
+  const hasInventoryVerb =
+    /\b(agregar|cargar|subir|sumar|anadir|ingresar|reponer|llegaron|llego|recibi|inventario|mercancia)\b/.test(norm);
+
+  if (hasInventoryVerb && !hasSaleVerb) {
+    return 'inventory_add';
+  }
+
+  return 'sale';
+}
+
+function extractStockQueryTerm(rawText: string): string {
+  return normalizeStr(rawText)
+    .replace(/[¿?!¡.,:]+/g, ' ')
+    .replace(
+      /^(cuanto|cuantos|cuanta|cuantas)\s+(queda|quedan|hay|tengo|tenemos)\s+(de|del|de\s+la|de\s+los|de\s+las)?\s*/i,
+      ''
+    )
+    .replace(/^(stock|inventario|existencia|existencias|precio)\s+(de|del|de\s+la|de\s+los|de\s+las)?\s*/i, '')
+    .replace(/^(que\s+precio\s+tiene|cuanto\s+cuesta|cuanto\s+vale|hay\s+stock\s+de)\s*/i, '')
+    .replace(/^(el|la|los|las|un|una|unos|unas)\s+/i, '')
+    .trim();
+}
+
+export interface ParsedInventoryItem {
+  productId?: string;
+  productName: string;
+  quantity: number;
+  priceUSD?: number;
+  unit?: string;
+}
+
+export function parseInventoryAddLocally(
+  rawText: string,
+  exchangeRate: number
+): ParsedInventoryItem[] {
+  const cleaned = rawText
+    .replace(
+      /^(agregar|cargar|subir|sumar|añadir|anadir|meter|ingresar|reponer)(\s+al)?(\s+inventario)?[:\s-]*/i,
+      ''
+    )
+    .replace(/^(llegaron|llegó|llego|recibí|recibi|entrada\s+de)[:\s-]*/i, '')
+    .trim();
+
+  const segments = cleaned
+    .split(/\s*(?:,|\n|\sy\s)\s*/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const items: ParsedInventoryItem[] = [];
+
+  for (const seg of segments) {
+    // Match patterns like: "20 harinas pan a $1.20", "15 refrescos a 2.5$", "10 aceites a 350 bs", "12 arroz"
+    const match = seg.match(
+      /^(\d+(?:[.,]\d+)?)\s+(?:de\s+)?(.+?)(?:\s+(?:a|en|por|precio)\s+(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?))?$/i
+    );
+    if (!match) continue;
+
+    const qty = Number(match[1].replace(',', '.'));
+    if (!(qty > 0)) continue;
+
+    let name = match[2].trim();
+    const pricePart = match[3]?.trim();
+    let priceUSD: number | undefined;
+
+    if (pricePart) {
+      const numMatch = pricePart.match(/(\d+(?:[.,]\d+)?)/);
+      if (numMatch) {
+        const rawAmount = Number(numMatch[1].replace(',', '.'));
+        if (rawAmount > 0) {
+          const isBs = /\b(bs|bolivar|bolivares|bolívares)\b/i.test(pricePart);
+          priceUSD = isBs
+            ? Number((rawAmount / exchangeRate).toFixed(2))
+            : Number(rawAmount.toFixed(2));
+        }
+      }
+    }
+
+    // Capitalize first letter cleanly
+    name = name.charAt(0).toUpperCase() + name.slice(1);
+    items.push({
+      productName: name,
+      quantity: qty,
+      ...(priceUSD !== undefined ? { priceUSD } : {}),
+    });
+  }
+
+  return items;
+}
+
+async function parseInventoryAddWithGemini(
+  rawText: string,
+  catalog: any[],
+  exchangeRate: number
+): Promise<ParsedInventoryItem[]> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return parseInventoryAddLocally(rawText, exchangeRate);
+  }
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: { 'User-Agent': 'aistudio-build' },
+      },
+    });
+
+    const catalogSummary = catalog
+      .slice(0, 80)
+      .map(
+        (c) =>
+          `- ID: ${c.id} | Nombre: ${c.name} | Precio USD: $${Number(c.priceUSD ?? c.price ?? 0)} | Stock: ${Number(c.currentStock ?? c.stock ?? 0)} | Unidad: ${c.unit || 'und.'}`
+      )
+      .join('\n');
+
+    const prompt = `
+Eres el asistente de inventario para una bodega venezolana ("Cuaderno Digital").
+El usuario envió este mensaje para agregar o cargar mercancía al inventario:
+"${rawText}"
+
+Tasa de cambio BCV actual: ${exchangeRate} Bs / USD.
+
+Extrae cada producto con:
+- productId: ID del catálogo si coincide claramente con un producto existente (o vacío si es producto nuevo).
+- productName: Nombre limpio y en singular/comercial del producto (ej. "Harina PAN", "Refresco", "Aceite").
+- quantity: Cantidad numérica positiva a sumar al stock.
+- priceUSD: Precio de venta unitario en USD ($). Si el usuario lo dio en Bolívares (Bs), divídelo entre ${exchangeRate} y redondéalo a 2 decimales. Si no indicó precio, devuelve 0.
+- unit: Unidad (ej. "und.", "paq.", "bot.", "Kg").
+
+Catálogo existente:
+${catalogSummary || '(Catálogo vacío)'}
+`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: prompt,
+      config: {
+        systemInstruction:
+          'Extrae productos, cantidades y precios en USD desde mensajes de carga de inventario. Responde únicamente JSON válido.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  productId: { type: Type.STRING },
+                  productName: { type: Type.STRING },
+                  quantity: { type: Type.NUMBER },
+                  priceUSD: { type: Type.NUMBER },
+                  unit: { type: Type.STRING },
+                },
+                required: ['productName', 'quantity'],
+              },
+            },
+          },
+          required: ['items'],
+        },
+      },
+    });
+
+    if (response.text) {
+      const parsed = JSON.parse(response.text.trim()) as { items?: ParsedInventoryItem[] };
+      if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+        return parsed.items.map((it) => ({
+          productId: it.productId || undefined,
+          productName: String(it.productName || '').trim(),
+          quantity: Math.max(0.01, Number(it.quantity || 1)),
+          ...(typeof it.priceUSD === 'number' && it.priceUSD > 0
+            ? { priceUSD: Number(it.priceUSD.toFixed(2)) }
+            : {}),
+          unit: it.unit || undefined,
+        }));
+      }
+    }
+  } catch (err) {
+    console.warn('[Telegram] Gemini inventory parse fallback to local regex:', err);
+  }
+
+  return parseInventoryAddLocally(rawText, exchangeRate);
+}
+
+// ---------------------------------------------------------------------------
+// MAIN TELEGRAM WEBHOOK HANDLER
+// ---------------------------------------------------------------------------
 
 export async function handleTelegramWebhook(
   update: any,
@@ -96,7 +384,7 @@ export async function handleTelegramWebhook(
   if (!isAdminSdkConfigured()) {
     await sendTelegramMessage(
       chatId,
-      '⚠️ El servidor aún no tiene configurado Firebase Admin (`FIREBASE_SERVICE_ACCOUNT_JSON`).'
+      '⚠️ El servidor aún no tiene configurado Firebase Admin (<code>FIREBASE_SERVICE_ACCOUNT_JSON</code>).'
     );
     return {
       status: 200,
@@ -117,7 +405,6 @@ export async function handleTelegramWebhook(
         createdAt: new Date().toISOString(),
       });
     } catch (err: any) {
-      // ALREADY_EXISTS (gRPC code 6) means another worker already processed this update_id
       if (err?.code === 6 || String(err?.message || '').includes('ALREADY_EXISTS')) {
         return { status: 200, body: { ok: true, duplicate: true } };
       }
@@ -152,12 +439,12 @@ export async function handleTelegramWebhook(
           const orgName = linkedSnap.docs[0].data()?.nombre_negocio || 'tu bodega';
           await sendTelegramMessage(
             chatId,
-            `✅ Tu Telegram ya está vinculado a *${escapeMarkdown(orgName)}*.\n\nEscribe cualquier venta o fiado como hablas normal. Ejemplos:\n• _Vendí 2 harinas pan y 1 aceite_\n• _Fiado a Pedro 3 refrescos_`
+            `✅ Tu Telegram ya está vinculado a <b>${escapeHtml(orgName)}</b>.\n\nEscribe cualquier venta, fiado o inventario como hablas normal. Ejemplos:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>¿Cuánto queda de harina pan?</i>`
           );
         } else {
           await sendTelegramMessage(
             chatId,
-            '👋 ¡Hola! Para vincular tu bodega, entra en *Cuaderno Digital → Configuración → "Conectar Telegram"* y presiona el botón para abrir este bot.'
+            '👋 ¡Hola! Para vincular tu bodega, entra en <b>Cuaderno Digital → Configuración → "Conectar Telegram"</b> y presiona el botón para abrir este bot.'
           );
         }
         return { status: 200, body: { ok: true, command: 'start' } };
@@ -168,7 +455,7 @@ export async function handleTelegramWebhook(
       if (!orgSnap.exists) {
         await sendTelegramMessage(
           chatId,
-          '❌ No encontramos esa bodega. Entra a *Cuaderno Digital → Configuración → "Conectar Telegram"* e inténtalo de nuevo.'
+          '❌ No encontramos esa bodega. Entra a <b>Cuaderno Digital → Configuración → "Conectar Telegram"</b> e inténtalo de nuevo.'
         );
         return { status: 200, body: { ok: false, error: 'Organization not found' } };
       }
@@ -186,13 +473,13 @@ export async function handleTelegramWebhook(
 
       await sendTelegramMessage(
         chatId,
-        `✅ *¡Conectado!* Tu Telegram ya está vinculado a *${escapeMarkdown(orgName)}*.\n\nEscribe cualquier venta o fiado como hablas normal. Ejemplos:\n• _Vendí 2 harinas pan y 1 aceite_\n• _Fiado a Pedro 3 refrescos_`
+        `✅ <b>¡Conectado!</b> Tu Telegram ya está vinculado a <b>${escapeHtml(orgName)}</b>.\n\nEscribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ejemplos:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>¿Cuánto queda de harina pan?</i>`
       );
       return { status: 200, body: { ok: true, linkedOrgId: targetOrgId } };
     }
 
     // -----------------------------------------------------------------------
-    // 2. MENSAJE DE TEXTO NORMAL -> BUSCAR BODEGA Y PROCESAR VENTA / FIADO
+    // 2. RESOLVER BODEGA VINCULADA AL CHAT
     // -----------------------------------------------------------------------
     const orgQuery = await adminDb
       .collection('organizations')
@@ -203,7 +490,7 @@ export async function handleTelegramWebhook(
     if (orgQuery.empty) {
       await sendTelegramMessage(
         chatId,
-        '⚠️ Tu Telegram aún no está vinculado a ninguna bodega.\n\nEntra a *Cuaderno Digital → Configuración → "Conectar Telegram"* para vincularlo en 1 clic.'
+        '⚠️ Tu Telegram aún no está vinculado a ninguna bodega.\n\nEntra a <b>Cuaderno Digital → Configuración → "Conectar Telegram"</b> para vincularlo en 1 clic.'
       );
       return { status: 200, body: { ok: false, unlinked: true } };
     }
@@ -224,7 +511,153 @@ export async function handleTelegramWebhook(
     const settings = settingsSnap.exists ? (settingsSnap.data() as any) : {};
     const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
 
-    // Parse with Gemini AI first, with automatic fallback to local heuristic parser
+    const intent = detectMessageIntent(rawText);
+
+    // -----------------------------------------------------------------------
+    // 3. CONSULTA RÁPIDA DE STOCK ("¿Cuánto queda de [producto]?" / "stock de ...")
+    // -----------------------------------------------------------------------
+    if (intent === 'stock_query') {
+      const searchTerm = extractStockQueryTerm(rawText);
+      const matches = searchTerm
+        ? products.filter((p) => {
+            const pNorm = normalizeStr(p.name);
+            const pCode = normalizeStr(p.code || '');
+            const qTokens = searchTerm.split(/\s+/).map(singularizeToken).filter(Boolean);
+            return (
+              pNorm.includes(searchTerm) ||
+              searchTerm.includes(pNorm) ||
+              pCode === searchTerm ||
+              (qTokens.length > 0 && qTokens.every((qt) => pNorm.includes(qt)))
+            );
+          })
+        : products.slice(0, 10);
+
+      if (matches.length === 0) {
+        await sendTelegramMessage(
+          chatId,
+          `🔍 No encontré ningún producto llamado <i>"${escapeHtml(searchTerm || rawText)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`
+        );
+        return { status: 200, body: { ok: true, intent: 'stock_query', matches: 0 } };
+      }
+
+      const lines = matches.slice(0, 6).map((p) => {
+        const stockVal = Number(p.currentStock ?? p.stock ?? 0);
+        const priceUSD = Number(p.priceUSD ?? p.price ?? 0);
+        const priceBs =
+          p.pricingType === 'fixed_bs' && Number(p.fixedPriceBs) > 0
+            ? Number(p.fixedPriceBs)
+            : Number((priceUSD * exchangeRate).toFixed(2));
+        const priceBsStr = priceBs.toLocaleString('es-VE', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        });
+        const unit = p.unit || 'und.';
+        return `• <b>${escapeHtml(p.name)}</b>: <b>${stockVal}</b> ${escapeHtml(unit)} — <b>$${priceUSD.toFixed(2)}</b> (Bs. ${priceBsStr})`;
+      });
+
+      await sendTelegramMessage(
+        chatId,
+        `📊 <b>Stock actual en ${escapeHtml(orgName)}</b>\n${lines.join('\n')}`
+      );
+      return { status: 200, body: { ok: true, intent: 'stock_query', matches: matches.length } };
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. CARGA / ALTA DE INVENTARIO POR CHAT
+    // -----------------------------------------------------------------------
+    if (intent === 'inventory_add') {
+      const parsedInvItems = await parseInventoryAddWithGemini(rawText, products, exchangeRate);
+      if (parsedInvItems.length === 0) {
+        await sendTelegramMessage(
+          chatId,
+          `📦 No pude entender qué productos cargar al inventario en: <i>"${escapeHtml(rawText)}"</i>.\n\nEjemplo:\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>Cargar 10 aceites a 350 bs</i>`
+        );
+        return { status: 200, body: { ok: false, intent: 'inventory_add', reason: 'no_items' } };
+      }
+
+      const batch = adminDb.batch();
+      const nowIso = new Date().toISOString();
+      const summaryLines: string[] = [];
+
+      for (const item of parsedInvItems) {
+        const matched = findMatchingProduct(products, item.productName, item.productId);
+        const qty = Math.max(0.01, Number(item.quantity || 1));
+
+        if (matched) {
+          const prevStock = Number(matched.currentStock ?? matched.stock ?? 0);
+          const newStock = Number((prevStock + qty).toFixed(2));
+          const finalPriceUSD =
+            typeof item.priceUSD === 'number' && item.priceUSD > 0
+              ? Number(item.priceUSD.toFixed(2))
+              : Number(matched.priceUSD ?? matched.price ?? 0);
+
+          batch.update(adminDb.collection('products').doc(matched.id), {
+            currentStock: newStock,
+            stock: newStock,
+            priceUSD: finalPriceUSD,
+            price: finalPriceUSD,
+            updatedAt: nowIso,
+          });
+
+          const unit = matched.unit || item.unit || 'uds';
+          summaryLines.push(
+            `• <b>${escapeHtml(matched.name)}</b>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${newStock}</b>) — Precio: <b>$${finalPriceUSD.toFixed(2)}</b>`
+          );
+        } else {
+          const newId = `prod-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+          const cleanName = item.productName.trim();
+          const finalPriceUSD =
+            typeof item.priceUSD === 'number' && item.priceUSD > 0
+              ? Number(item.priceUSD.toFixed(2))
+              : 0;
+          const costUSD = finalPriceUSD > 0 ? Number((finalPriceUSD / 1.3).toFixed(2)) : 0;
+          const prefix = normalizeStr(cleanName).replace(/[^a-z0-9]/g, '').slice(0, 3).toUpperCase() || 'PRD';
+          const code = `${prefix}-${String(Date.now()).slice(-3)}`;
+          const unit = item.unit || 'und.';
+
+          batch.set(adminDb.collection('products').doc(newId), {
+            id: newId,
+            organization_id: orgId,
+            name: cleanName,
+            code,
+            category: 'Víveres Secos',
+            unit,
+            costUSD,
+            priceUSD: finalPriceUSD,
+            price: finalPriceUSD,
+            marginPercent: 30,
+            currentStock: qty,
+            stock: qty,
+            minStock: 5,
+            supplier: `Telegram (${senderLabel})`,
+            barcode: '',
+            pricingType: 'usd_anchored',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          summaryLines.push(
+            `• <b>${escapeHtml(cleanName)}</b> <i>(Nuevo)</i>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${qty}</b>) — Precio: <b>$${finalPriceUSD.toFixed(2)}</b>`
+          );
+        }
+      }
+
+      await batch.commit();
+
+      await sendTelegramMessage(
+        chatId,
+        `📦 <b>Inventario actualizado en ${escapeHtml(orgName)}</b>\n${summaryLines.join('\n')}\n👤 Por: ${escapeHtml(senderLabel)}`
+      );
+
+      return {
+        status: 200,
+        body: { ok: true, intent: 'inventory_add', orgId, updatedCount: summaryLines.length },
+      };
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. VENTA O FIADO POR CHAT
+    // -----------------------------------------------------------------------
     let parsedItems: Array<{
       productId?: string;
       productName: string;
@@ -244,9 +677,9 @@ export async function handleTelegramWebhook(
         id: p.id,
         name: p.name,
         code: p.code || '',
-        priceUSD: Number(p.priceUSD || 0),
+        priceUSD: Number(p.priceUSD ?? p.price ?? 0),
         unit: p.unit || 'und.',
-        currentStock: Number(p.currentStock || 0),
+        currentStock: Number(p.currentStock ?? p.stock ?? 0),
       })),
       knownCustomers: customers.map((c) => ({
         id: c.id,
@@ -281,7 +714,7 @@ export async function handleTelegramWebhook(
     if (parsedItems.length === 0) {
       await sendTelegramMessage(
         chatId,
-        `🤔 No pude identificar productos del inventario en: _"${escapeMarkdown(rawText)}"_.\n\nPrueba escribiendo así:\n• _Vendí 2 harinas pan y 1 aceite_\n• _Fiado a Pedro 3 refrescos_`
+        `🤔 No pude identificar productos del inventario en: <i>"${escapeHtml(rawText)}"</i>.\n\nPrueba escribiendo así:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>¿Cuánto queda de harina pan?</i>`
       );
       return { status: 200, body: { ok: false, reason: 'no_items_detected' } };
     }
@@ -293,16 +726,12 @@ export async function handleTelegramWebhook(
     let totalBs = 0;
 
     for (const item of parsedItems) {
-      const matched = products.find(
-        (p) =>
-          p.id === item.productId ||
-          normalizeStr(p.name) === normalizeStr(item.productName)
-      );
+      const matched = findMatchingProduct(products, item.productName, item.productId);
 
       const qty = Math.max(0.01, Number(item.quantity || 1));
       const pricingType = matched?.pricingType || 'usd_anchored';
       const fixedPriceBs = Number(matched?.fixedPriceBs || 0);
-      const unitPriceUSD = matched ? Number(matched.priceUSD || 0) : Number(item.priceUSD || 0);
+      const unitPriceUSD = matched ? Number(matched.priceUSD ?? matched.price ?? 0) : Number(item.priceUSD || 0);
 
       const subtotalBs =
         pricingType === 'fixed_bs' && fixedPriceBs > 0
@@ -330,9 +759,11 @@ export async function handleTelegramWebhook(
       });
 
       if (matched) {
-        const nextStock = Math.max(0, Number((Number(matched.currentStock || 0) - qty).toFixed(2)));
+        const prevStock = Number(matched.currentStock ?? matched.stock ?? 0);
+        const nextStock = Math.max(0, Number((prevStock - qty).toFixed(2)));
         batch.update(adminDb.collection('products').doc(matched.id), {
           currentStock: nextStock,
+          stock: nextStock,
           updatedAt: nowIso,
         });
       }
@@ -438,7 +869,10 @@ export async function handleTelegramWebhook(
     await batch.commit();
 
     const itemsLines = saleItems
-      .map((i) => `• ${i.quantity} ${escapeMarkdown(i.unit)} *${escapeMarkdown(i.productName)}* ($${i.subtotalUSD.toFixed(2)})`)
+      .map(
+        (i) =>
+          `• ${i.quantity} ${escapeHtml(i.unit)} <b>${escapeHtml(i.productName)}</b> ($${i.subtotalUSD.toFixed(2)})`
+      )
       .join('\n');
 
     const totalBsFormatted = totalBs.toLocaleString('es-VE', {
@@ -447,14 +881,14 @@ export async function handleTelegramWebhook(
     });
 
     let receipt =
-      `✅ *${isFiado ? 'Fiado registrado' : 'Venta registrada'} en ${escapeMarkdown(orgName)}*\n` +
+      `✅ <b>${isFiado ? 'Fiado registrado' : 'Venta registrada'} en ${escapeHtml(orgName)}</b>\n` +
       `${itemsLines}\n` +
-      `💰 Total: *$${totalUSD.toFixed(2)}* (Bs. ${totalBsFormatted})`;
+      `💰 Total: <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsFormatted})`;
 
     if (isFiado) {
-      receipt += `\n👤 Cliente: *${escapeMarkdown(customerName)}* (Saldo: $${newDebtUSD.toFixed(2)})`;
+      receipt += `\n👤 Cliente: <b>${escapeHtml(customerName)}</b> (Saldo: $${newDebtUSD.toFixed(2)})`;
     }
-    receipt += `\n🧾 Ticket #${nextTicketNumber} • Por: ${escapeMarkdown(senderLabel)}`;
+    receipt += `\n🧾 Ticket #${nextTicketNumber} • Por: ${escapeHtml(senderLabel)}`;
 
     await sendTelegramMessage(chatId, receipt);
 
@@ -462,6 +896,7 @@ export async function handleTelegramWebhook(
       status: 200,
       body: {
         ok: true,
+        intent: 'sale',
         orgId,
         saleId,
         ticketNumber: nextTicketNumber,
@@ -474,7 +909,7 @@ export async function handleTelegramWebhook(
     console.error('[Telegram] Error procesando webhook:', err);
     await sendTelegramMessage(
       chatId,
-      '❌ Ocurrió un error temporal al registrar la venta. Por favor intenta de nuevo en unos segundos.'
+      '❌ Ocurrió un error temporal al procesar tu mensaje. Por favor intenta de nuevo en unos segundos.'
     );
     return { status: 200, body: { ok: false, error: err?.message || 'Error interno' } };
   }
