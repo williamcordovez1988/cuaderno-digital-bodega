@@ -26,7 +26,7 @@ service cloud.firestore {
     }
 
     function isValidRole(role) {
-      return role in ['dueño', 'dueno', 'administrador', 'empleado'] || (role == 'super_admin' && isSuperAdmin());
+      return role in ['dueño', 'dueno', 'administrador', 'empleado', 'cajero'] || (role == 'super_admin' && isSuperAdmin());
     }
 
     function isMemberOf(orgId) {
@@ -60,7 +60,11 @@ service cloud.firestore {
 
     // Users
     match /users/{userId} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
+      allow read: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isSuperAdmin() ||
+        (request.auth.token.email != null && resource.data.email == request.auth.token.email)
+      );
       allow write: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
     }
 
@@ -71,10 +75,11 @@ service cloud.firestore {
 
     // Profiles - strictly controlled by RBAC
     match /profiles/{profileId} {
-      // User can read their own profile, colleagues in the same org, or Super Admin
+      // User can read their own profile, colleagues in the same org, pre-registered email match, or Super Admin
       allow read: if isSignedIn() && (
         isSuperAdmin() ||
         request.auth.uid == profileId ||
+        (request.auth.token.email != null && resource.data.email == request.auth.token.email) ||
         (exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
          resource.data.organization_id == getProfile().organization_id)
       );
@@ -90,11 +95,14 @@ service cloud.firestore {
         (request.auth.uid == profileId && (request.resource.data.rol == resource.data.rol || isOwnerRole())) ||
         (isOwnerRole() && resource.data.organization_id == getProfile().organization_id && isValidRole(request.resource.data.rol))
       );
-      // Only Owner or Super Admin can delete collaborator profiles
+      // Only Owner or Super Admin can delete collaborator profiles (never owner or super_admin)
       allow delete: if isSuperAdmin() || (
-        isOwnerRole() && 
-        resource.data.organization_id == getProfile().organization_id && 
-        resource.data.rol != 'dueño' && resource.data.rol != 'dueno'
+        (request.auth.token.email != null && resource.data.email == request.auth.token.email && profileId.matches('^user-emp-.*')) ||
+        (isOwnerRole() &&
+         resource.data.organization_id == getProfile().organization_id &&
+         resource.data.rol != 'dueño' &&
+         resource.data.rol != 'dueno' &&
+         resource.data.rol != 'super_admin')
       );
     }
 

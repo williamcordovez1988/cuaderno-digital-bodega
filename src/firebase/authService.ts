@@ -18,6 +18,7 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  deleteDoc,
   runTransaction,
   query,
   where,
@@ -598,7 +599,85 @@ export async function fetchUserProfileAndOrg(
       uData?.organizationId ||
       '';
 
-    // If neither profile nor users doc has orgId, check if user already owns an organization
+    let inheritedRole: string = (pData?.rol || uData?.rol || uData?.role || '').toString();
+    let inheritedName: string = (pData?.nombre || uData?.nombre || uData?.displayName || '').toString();
+    let inheritedCreatedAt: string = (pData?.fecha_creacion || uData?.createdAt || uData?.fecha_creacion || '').toString();
+
+    // 1. Check by email in `profiles` and `users` for pre-registered collaborators (administrador / cajero / empleado)
+    if (!orgId && resolvedEmail) {
+      try {
+        const [profByEmailSnap, usersByEmailSnap] = await Promise.all([
+          getDocs(query(collection(db, 'profiles'), where('email', '==', resolvedEmail), limit(5))),
+          getDocs(query(collection(db, 'users'), where('email', '==', resolvedEmail), limit(5)))
+        ]);
+
+        const candidateDocs = [...profByEmailSnap.docs, ...usersByEmailSnap.docs];
+        const collabMatch = candidateDocs.find((d) => {
+          const data = d.data();
+          const cOrgId = data?.organization_id || data?.organizationId;
+          const cRole = (data?.rol || data?.role || '').toString().toLowerCase().trim();
+          return Boolean(
+            cOrgId &&
+              (cRole === 'administrador' ||
+                cRole === 'cajero' ||
+                cRole === 'empleado' ||
+                cRole === 'admin' ||
+                cRole === 'gerente' ||
+                cRole === 'colaborador')
+          );
+        }) || candidateDocs.find((d) => Boolean(d.data()?.organization_id || d.data()?.organizationId));
+
+        if (collabMatch) {
+          const cData = collabMatch.data();
+          orgId = cData.organization_id || cData.organizationId || '';
+          inheritedRole = (cData.rol || cData.role || 'cajero').toString();
+          inheritedName = inheritedName || (cData.nombre || cData.displayName || '').toString();
+          inheritedCreatedAt = inheritedCreatedAt || (cData.fecha_creacion || cData.createdAt || '').toString();
+
+          // Link collaborator profile directly to real Firebase Auth userId (and remove password / stale user-emp doc)
+          if (orgId) {
+            const nowIso = new Date().toISOString();
+            const linkedRole = isSuper ? 'super_admin' : inheritedRole;
+            await Promise.all([
+              setDoc(doc(db, 'profiles', userId), {
+                id: userId,
+                user_id: userId,
+                organization_id: orgId,
+                organizationId: orgId,
+                rol: linkedRole,
+                role: linkedRole,
+                nombre: inheritedName,
+                email: resolvedEmail,
+                fecha_creacion: inheritedCreatedAt || nowIso,
+                updatedAt: nowIso
+              }, { merge: true }).catch(() => {}),
+              setDoc(doc(db, 'users', userId), {
+                uid: userId,
+                id: userId,
+                organization_id: orgId,
+                organizationId: orgId,
+                rol: linkedRole,
+                role: linkedRole,
+                nombre: inheritedName,
+                displayName: inheritedName,
+                email: resolvedEmail,
+                createdAt: inheritedCreatedAt || nowIso,
+                updatedAt: nowIso
+              }, { merge: true }).catch(() => {})
+            ]);
+
+            // Best-effort cleanup of stale legacy `user-emp-...` doc
+            if (collabMatch.id.startsWith('user-emp-') && collabMatch.id !== userId) {
+              deleteDoc(collabMatch.ref).catch(() => {});
+            }
+          }
+        }
+      } catch (emailLookupErr) {
+        console.warn('Email collaborator lookup warning:', emailLookupErr);
+      }
+    }
+
+    // 2. If still no orgId, check if user already owns an organization
     let prefetchedOrg: Organization | null = null;
     if (!orgId) {
       const ownerOrgSnap = await getDocs(
@@ -621,7 +700,7 @@ export async function fetchUserProfileAndOrg(
       return null;
     }
 
-    const baseRole = (pData?.rol || uData?.rol || uData?.role || 'dueno').toString();
+    const baseRole = (inheritedRole || 'dueno').toString();
     const resolvedRole = isSuper ? 'super_admin' : baseRole;
 
     const profile: UserProfile = {
@@ -631,9 +710,9 @@ export async function fetchUserProfileAndOrg(
       organization_id: orgId,
       rol: resolvedRole,
       role: resolvedRole,
-      nombre: pData?.nombre || uData?.nombre || uData?.displayName || '',
+      nombre: inheritedName || pData?.nombre || uData?.nombre || uData?.displayName || '',
       email: resolvedEmail || pData?.email || uData?.email || '',
-      fecha_creacion: pData?.fecha_creacion || uData?.createdAt || uData?.fecha_creacion || new Date().toISOString()
+      fecha_creacion: inheritedCreatedAt || pData?.fecha_creacion || uData?.createdAt || uData?.fecha_creacion || new Date().toISOString()
     };
 
     // Preserve/restore super_admin role in Firestore if missing or overwritten

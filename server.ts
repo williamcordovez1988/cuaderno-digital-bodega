@@ -10,6 +10,7 @@ import {
   handleTwoFactorAction,
 } from './src/server/securityLogic.ts';
 import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
+import { handleManageStaffUser } from './src/server/staffLogic.ts';
 
 dotenv.config();
 
@@ -76,6 +77,16 @@ app.post('/api/webhooks/whatsapp-sale', async (req, res) => {
   try {
     const secret = req.header('x-webhook-secret');
     const result = await handleWhatsAppSaleWebhook(req.body || {}, secret);
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
+  }
+});
+
+// Staff Management: Create / Update Role / Delete Collaborators
+app.post('/api/org/staff', async (req, res) => {
+  try {
+    const result = await handleManageStaffUser(req.body || {}, req.headers.authorization);
     res.status(result.status).json(result.body);
   } catch (error: any) {
     res.status(500).json({ ok: false, error: error?.message || String(error) });

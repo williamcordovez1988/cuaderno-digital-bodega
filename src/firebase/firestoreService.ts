@@ -11,12 +11,9 @@ import {
   where,
   limit
 } from 'firebase/firestore';
-import { initializeApp, deleteApp } from 'firebase/app';
-import { getAuth, createUserWithEmailAndPassword, updateProfile, signOut } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { db, auth } from './config';
 import { handleFirestoreError, OperationType } from './errors';
-import { Product, Customer, Sale, LedgerEntry, BodegaSettings, UserProfile, isTrialPlan, Organization, OrganizationAdminRecord, LEGACY_DUMMY_IDS } from './types';
+import { Product, Customer, Sale, LedgerEntry, BodegaSettings, UserProfile, isTrialPlan, isSuperAdmin, isOwner, Organization, OrganizationAdminRecord, LEGACY_DUMMY_IDS } from './types';
 
 const PRODUCTS_COLLECTION = 'products';
 const CUSTOMERS_COLLECTION = 'customers';
@@ -717,9 +714,39 @@ export async function updateBusinessProfile(
 // Collaborators Management Subscriptions & Actions
 const collaboratorSubscribers = new Set<(collaborators: UserProfile[]) => void>();
 
+function filterAndDeduplicateStaff(list: UserProfile[]): UserProfile[] {
+  const byEmail = new Map<string, UserProfile>();
+  const currentUid = auth.currentUser?.uid;
+  const currentEmail = auth.currentUser?.email?.toLowerCase();
+
+  for (const item of list) {
+    const emailKey = (item.email || '').trim().toLowerCase();
+    const roleVal = (item.rol || item.role || '').toString().toLowerCase().trim();
+    if (
+      isOwner(roleVal) ||
+      isSuperAdmin(emailKey) ||
+      (currentUid && item.id === currentUid) ||
+      (currentEmail && emailKey === currentEmail)
+    ) {
+      continue;
+    }
+
+    const dedupeKey = emailKey || item.id;
+    const existing = byEmail.get(dedupeKey);
+    if (!existing) {
+      byEmail.set(dedupeKey, item);
+    } else if (existing.id.startsWith('user-emp-') && !item.id.startsWith('user-emp-')) {
+      // Prefer real Firebase Auth UID document over legacy user-emp-... doc
+      byEmail.set(dedupeKey, item);
+    }
+  }
+
+  return Array.from(byEmail.values());
+}
+
 export function notifyCollaboratorSubscribers(collabs?: UserProfile[], orgId?: string | null) {
   const keys = getTenantStorageKeys(orgId);
-  const data = collabs || getLocal<UserProfile[]>(keys.COLLABORATORS, []);
+  const data = filterAndDeduplicateStaff(collabs || getLocal<UserProfile[]>(keys.COLLABORATORS, []));
   collaboratorSubscribers.forEach((cb) => cb(data));
 }
 
@@ -729,7 +756,7 @@ export function subscribeToCollaborators(
 ): () => void {
   const currentOrg = orgId || activeOrganizationId || 'default';
   const keys = getTenantStorageKeys(currentOrg);
-  const cached = getLocal<UserProfile[]>(keys.COLLABORATORS, []);
+  const cached = filterAndDeduplicateStaff(getLocal<UserProfile[]>(keys.COLLABORATORS, []));
   callback(cached);
   collaboratorSubscribers.add(callback);
 
@@ -743,11 +770,12 @@ export function subscribeToCollaborators(
       unsubFirestore = onSnapshot(
         q,
         (snapshot) => {
-          const list: UserProfile[] = [];
+          const rawList: UserProfile[] = [];
           snapshot.forEach((d) => {
             const data = d.data() as UserProfile;
-            list.push(data);
+            rawList.push({ ...data, id: d.id });
           });
+          const list = filterAndDeduplicateStaff(rawList);
           setLocal(keys.COLLABORATORS, list);
           notifyCollaboratorSubscribers(list, currentOrg);
         },
@@ -766,160 +794,125 @@ export function subscribeToCollaborators(
   };
 }
 
+async function callStaffEndpoint(payload: Record<string, unknown>): Promise<any> {
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+  if (!idToken) {
+    throw new Error('Debes tener una sesión activa de Firebase para gestionar colaboradores.');
+  }
+  const resp = await fetch('/api/org/staff', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`
+    },
+    body: JSON.stringify(payload)
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data?.ok) {
+    throw new Error(data?.error || 'Error al gestionar el colaborador en el servidor.');
+  }
+  return data;
+}
+
 export async function createCollaborator(
   data: {
     nombre: string;
     email: string;
     password?: string;
-    rol?: 'administrador' | 'empleado' | 'dueño' | string;
+    rol?: 'administrador' | 'cajero' | 'empleado' | 'dueño' | string;
   },
   orgId?: string
 ): Promise<UserProfile> {
   const targetOrg = orgId || activeOrganizationId || 'default';
   const keys = getTenantStorageKeys(targetOrg);
   const cleanEmail = data.email.trim().toLowerCase();
-  const cleanPassword = (data.password || '123456').trim();
-  const assignedRole = data.rol === 'administrador' ? 'administrador' : 'empleado';
+  const cleanPassword = (data.password || '').trim();
+  const assignedRole = data.rol === 'administrador' ? 'administrador' : 'cajero';
 
-  let profileId = `user-emp-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-
-  // Create real Firebase Auth user via isolated secondary app so the Owner stays logged in
-  if (cleanPassword.length >= 6 && cleanEmail.includes('@')) {
-    const secondaryAppName = `CollabCreate-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-    const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
-    const secondaryAuth = getAuth(secondaryApp);
-    try {
-      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPassword);
-      profileId = cred.user.uid;
-      if (data.nombre.trim()) {
-        await updateProfile(cred.user, { displayName: data.nombre.trim() }).catch(() => {});
-      }
-      await signOut(secondaryAuth).catch(() => {});
-    } catch (authErr: any) {
-      console.warn('Secondary Auth creation for collaborator fallback to local profile:', authErr?.code || authErr);
-    } finally {
-      await deleteApp(secondaryApp).catch(() => {});
-    }
-  }
-
-  const nowIso = new Date().toISOString();
-  const newProfile: UserProfile = {
-    id: profileId,
-    user_id: profileId,
-    organization_id: targetOrg,
-    rol: assignedRole,
+  const result = await callStaffEndpoint({
+    action: 'create',
+    orgId: targetOrg,
     nombre: data.nombre.trim(),
     email: cleanEmail,
     password: cleanPassword,
-    fecha_creacion: nowIso,
-    updatedAt: nowIso
-  };
+    rol: assignedRole
+  });
 
-  const list = getLocal<UserProfile[]>(keys.COLLABORATORS, []);
-  list.unshift(newProfile);
+  const newProfile: UserProfile = result.profile;
+
+  const list = filterAndDeduplicateStaff([
+    newProfile,
+    ...getLocal<UserProfile[]>(keys.COLLABORATORS, []).filter(
+      (p) => p.email?.toLowerCase() !== cleanEmail && p.id !== newProfile.id
+    )
+  ]);
   setLocal(keys.COLLABORATORS, list);
   notifyCollaboratorSubscribers(list, targetOrg);
-
-  // Global auth cache for collaborators across sessions
-  try {
-    const globalCollabs = getLocal<UserProfile[]>('bodega_all_collaborators_auth', []);
-    const filtered = globalCollabs.filter(
-      (c) => c.email?.toLowerCase() !== newProfile.email?.toLowerCase()
-    );
-    filtered.push(newProfile);
-    setLocal('bodega_all_collaborators_auth', filtered);
-  } catch (e) {
-    console.warn('Error saving to global collaborators auth', e);
-  }
-
-  if (auth.currentUser) {
-    try {
-      await Promise.all([
-        setDoc(doc(db, PROFILES_COLLECTION, profileId), newProfile, { merge: true }),
-        setDoc(doc(db, 'users', profileId), {
-          uid: profileId,
-          id: profileId,
-          email: cleanEmail,
-          displayName: data.nombre.trim(),
-          nombre: data.nombre.trim(),
-          organization_id: targetOrg,
-          organizationId: targetOrg,
-          rol: assignedRole,
-          role: assignedRole,
-          createdAt: nowIso,
-          updatedAt: nowIso
-        }, { merge: true })
-      ]);
-    } catch (e) {
-      console.warn('Error saving collaborator profile to Firestore:', e);
-    }
-  }
 
   return newProfile;
 }
 
 export async function updateCollaboratorRole(
   profileId: string,
-  newRole: 'administrador' | 'empleado' | 'dueño' | string,
-  orgId?: string
+  newRole: 'administrador' | 'cajero' | 'empleado' | 'dueño' | string,
+  orgId?: string,
+  email?: string
 ): Promise<void> {
   const targetOrg = orgId || activeOrganizationId || 'default';
   const keys = getTenantStorageKeys(targetOrg);
+  const normalizedRole = newRole === 'administrador' ? 'administrador' : 'cajero';
 
+  const res = await callStaffEndpoint({
+    action: 'update_role',
+    orgId: targetOrg,
+    targetUid: profileId,
+    email,
+    rol: normalizedRole
+  });
+
+  const resolvedUid = res.uid || profileId;
   const list = getLocal<UserProfile[]>(keys.COLLABORATORS, []);
   const idx = list.findIndex((p) => p.id === profileId || p.user_id === profileId);
   if (idx !== -1) {
-    list[idx] = { ...list[idx], rol: newRole };
-    setLocal(keys.COLLABORATORS, list);
-    notifyCollaboratorSubscribers(list, targetOrg);
-  }
-
-  // Update in global collaborators auth cache
-  try {
-    const globalCollabs = getLocal<UserProfile[]>('bodega_all_collaborators_auth', []);
-    const gIdx = globalCollabs.findIndex((p) => p.id === profileId || p.user_id === profileId);
-    if (gIdx !== -1) {
-      globalCollabs[gIdx] = { ...globalCollabs[gIdx], rol: newRole };
-      setLocal('bodega_all_collaborators_auth', globalCollabs);
-    }
-  } catch (e) {
-    console.warn('Error updating role in global collaborators auth', e);
-  }
-
-  if (auth.currentUser) {
-    try {
-      await updateDoc(doc(db, PROFILES_COLLECTION, profileId), {
-        rol: newRole
-      });
-    } catch (e) {
-      console.warn('Error updating collaborator role in Firestore:', e);
-    }
+    list[idx] = { ...list[idx], id: resolvedUid, user_id: resolvedUid, rol: normalizedRole, role: normalizedRole };
+    const clean = filterAndDeduplicateStaff(list);
+    setLocal(keys.COLLABORATORS, clean);
+    notifyCollaboratorSubscribers(clean, targetOrg);
   }
 }
 
-export async function deleteCollaborator(profileId: string, orgId?: string): Promise<void> {
+export async function deleteCollaborator(profileId: string, orgId?: string, email?: string): Promise<void> {
   const targetOrg = orgId || activeOrganizationId || 'default';
   const keys = getTenantStorageKeys(targetOrg);
 
+  await callStaffEndpoint({
+    action: 'delete',
+    orgId: targetOrg,
+    targetUid: profileId,
+    email
+  });
+
   let list = getLocal<UserProfile[]>(keys.COLLABORATORS, []);
-  list = list.filter((p) => p.id !== profileId && p.user_id !== profileId);
+  list = list.filter(
+    (p) =>
+      p.id !== profileId &&
+      p.user_id !== profileId &&
+      (!email || p.email?.toLowerCase() !== email.toLowerCase())
+  );
   setLocal(keys.COLLABORATORS, list);
   notifyCollaboratorSubscribers(list, targetOrg);
 
   try {
     const globalCollabs = getLocal<UserProfile[]>('bodega_all_collaborators_auth', []);
-    const filtered = globalCollabs.filter((c) => c.id !== profileId && c.user_id !== profileId);
+    const filtered = globalCollabs.filter(
+      (c) =>
+        c.id !== profileId &&
+        c.user_id !== profileId &&
+        (!email || c.email?.toLowerCase() !== email.toLowerCase())
+    );
     setLocal('bodega_all_collaborators_auth', filtered);
   } catch (e) {
     console.warn('Error removing from global collaborators auth', e);
-  }
-
-  if (auth.currentUser) {
-    try {
-      await deleteDoc(doc(db, PROFILES_COLLECTION, profileId));
-    } catch (e) {
-      console.warn('Error deleting collaborator profile in Firestore:', e);
-    }
   }
 }
 

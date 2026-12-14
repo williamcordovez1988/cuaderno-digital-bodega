@@ -11,6 +11,7 @@ import {
   handleTwoFactorAction,
 } from './src/server/securityLogic.ts';
 import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
+import { handleManageStaffUser } from './src/server/staffLogic.ts';
 
 dotenv.config();
 
@@ -113,6 +114,18 @@ export default defineConfig(() => {
                 const payload = await readJsonBody(req);
                 const secret = (req.headers['x-webhook-secret'] || req.headers['X-Webhook-Secret']) as string | undefined;
                 const result = await handleWhatsAppSaleWebhook(payload, secret);
+                sendJson(res, result.status, result.body);
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: String(err) });
+              }
+              return;
+            }
+
+            if (req.url === '/api/org/staff' && req.method === 'POST') {
+              try {
+                const payload = await readJsonBody(req);
+                const authHeader = (req.headers['authorization'] || req.headers['Authorization']) as string | undefined;
+                const result = await handleManageStaffUser(payload, authHeader);
                 sendJson(res, result.status, result.body);
               } catch (err) {
                 sendJson(res, 500, { ok: false, error: String(err) });

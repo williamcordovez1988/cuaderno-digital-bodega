@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Organization, UserProfile, BodegaSettings, isOwner, canManageTeam, UserRole } from '../firebase/types';
+import { Organization, UserProfile, BodegaSettings, isOwner, isSuperAdmin } from '../firebase/types';
 import {
   updateBusinessProfile,
   createCollaborator,
@@ -63,9 +63,8 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
   const [newCollabName, setNewCollabName] = useState('');
   const [newCollabEmail, setNewCollabEmail] = useState('');
   const [newCollabPassword, setNewCollabPassword] = useState('');
-  const [newCollabRole, setNewCollabRole] = useState<'administrador' | 'empleado'>('empleado');
+  const [newCollabRole, setNewCollabRole] = useState<'administrador' | 'cajero'>('cajero');
   const [isCreatingCollab, setIsCreatingCollab] = useState(false);
-  const [showPasswordMap, setShowPasswordMap] = useState<Record<string, boolean>>({});
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
 
   // RBAC Access Guard: Exclusive to 'dueño'
@@ -189,8 +188,8 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
       return;
     }
 
-    if (newCollabPassword.length < 5) {
-      onShowToast('La contraseña debe tener al menos 5 caracteres', 'error');
+    if (newCollabPassword.length < 6) {
+      onShowToast('La contraseña debe tener al menos 6 caracteres', 'error');
       return;
     }
 
@@ -206,34 +205,37 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
         organization?.id
       );
 
-      const roleLabel = newCollabRole === 'administrador' ? 'Administrador (Gerente)' : 'Empleado de Mostrador';
+      const roleLabel = newCollabRole === 'administrador' ? 'Administrador (Gerente)' : 'Empleado (Cajero)';
       onShowToast(
-        `¡Colaborador "${newCollabName.trim()}" creado! Rol: ${roleLabel}.`,
+        `¡Colaborador "${newCollabName.trim()}" creado con acceso real! Rol: ${roleLabel}.`,
         'person_add'
       );
       setNewCollabName('');
       setNewCollabEmail('');
       setNewCollabPassword('');
-      setNewCollabRole('empleado');
+      setNewCollabRole('cajero');
       setIsCollabModalOpen(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      onShowToast('Error al crear colaborador', 'error');
+      onShowToast(err?.message || 'Error al crear colaborador', 'error');
     } finally {
       setIsCreatingCollab(false);
     }
   };
 
   // Change Collaborator Role (Exclusive for Dueño)
-  const handleRoleChange = async (collabId: string, newRole: 'administrador' | 'empleado') => {
-    setUpdatingRoleId(collabId);
+  const handleRoleChange = async (
+    collab: UserProfile,
+    newRole: 'administrador' | 'cajero'
+  ) => {
+    setUpdatingRoleId(collab.id);
     try {
-      await updateCollaboratorRole(collabId, newRole, organization?.id);
+      await updateCollaboratorRole(collab.id, newRole, organization?.id, collab.email);
       const roleName = newRole === 'administrador' ? 'Administrador (Gerente)' : 'Empleado (Cajero)';
       onShowToast(`Rol de colaborador actualizado a "${roleName}"`, 'verified_user');
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      onShowToast('Error al actualizar rol del colaborador', 'error');
+      onShowToast(err?.message || 'Error al actualizar rol del colaborador', 'error');
     } finally {
       setUpdatingRoleId(null);
     }
@@ -247,17 +249,38 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
     if (!confirm) return;
 
     try {
-      await deleteCollaborator(collab.id, organization?.id);
+      await deleteCollaborator(collab.id, organization?.id, collab.email);
       onShowToast(`Acceso de "${collab.nombre}" eliminado`, 'delete');
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      onShowToast('Error al eliminar colaborador', 'error');
+      onShowToast(err?.message || 'Error al eliminar colaborador', 'error');
     }
   };
 
-  const togglePasswordVisibility = (id: string) => {
-    setShowPasswordMap((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  // Filter out the Owner / Super Admin so no duplicate card is ever rendered under "Usuarios Registrados"
+  const visibleCollaborators = React.useMemo(() => {
+    const ownerEmail = (userProfile?.email || organization?.ownerEmail || '').trim().toLowerCase();
+    const ownerUid = userProfile?.id || organization?.ownerId || '';
+    const seenEmails = new Set<string>();
+
+    return collaborators.filter((c) => {
+      const cEmail = (c.email || '').trim().toLowerCase();
+      const cRole = (c.rol || c.role || '').toString().toLowerCase().trim();
+      if (
+        isOwner(cRole) ||
+        isSuperAdmin(cEmail) ||
+        (ownerUid && c.id === ownerUid) ||
+        (ownerEmail && cEmail === ownerEmail)
+      ) {
+        return false;
+      }
+      if (cEmail) {
+        if (seenEmails.has(cEmail)) return false;
+        seenEmails.add(cEmail);
+      }
+      return true;
+    });
+  }, [collaborators, userProfile?.id, userProfile?.email, organization?.ownerId, organization?.ownerEmail]);
 
   return (
     <div className="flex flex-col gap-6 max-w-5xl mx-auto pb-12 animate-in fade-in duration-200">
@@ -611,7 +634,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
             {/* Collaborators List */}
             <div className="flex-1 space-y-3">
               <span className="text-[11px] font-bold text-[#8d7c71] uppercase tracking-wider block">
-                Usuarios Registrados ({collaborators.length + 1})
+                Usuarios Registrados ({visibleCollaborators.length + 1})
               </span>
 
               {/* Owner Card (Always Present) */}
@@ -626,7 +649,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                         {userProfile?.nombre || 'Dueño Principal'}
                       </span>
                       <span className="px-2 py-0.2 rounded-full bg-[#8d4b00] text-white text-[9px] font-black uppercase">
-                        Dueño
+                        {isSuperAdmin(userProfile?.email) || userProfile?.rol === 'super_admin' ? 'Super Admin' : 'Dueño'}
                       </span>
                     </div>
                     <span className="text-[11px] text-[#554336] block">
@@ -640,7 +663,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
               </div>
 
               {/* Collaborators */}
-              {collaborators.length === 0 ? (
+              {visibleCollaborators.length === 0 ? (
                 <div className="p-6 text-center rounded-xl border border-dashed border-[#dbc2b0] bg-[#FAF8F5]">
                   <span className="material-symbols-outlined text-[32px] text-[#8d7c71] mb-1">
                     person_off
@@ -660,9 +683,9 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
-                  {collaborators.map((collab) => {
-                    const isPasswordShown = !!showPasswordMap[collab.id];
+                  {visibleCollaborators.map((collab) => {
                     const isCollabAdmin = collab.rol === 'administrador';
+                    const normalizedRoleValue = isCollabAdmin ? 'administrador' : 'cajero';
 
                     return (
                       <div
@@ -693,7 +716,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                                     : 'bg-[#dbeafe] text-[#1d4ed8]'
                                 }`}
                               >
-                                {isCollabAdmin ? 'Admin' : 'Empleado'}
+                                {isCollabAdmin ? 'Admin' : 'Cajero'}
                               </span>
                             </div>
                             <span className="text-[11px] text-[#554336] block truncate">
@@ -704,10 +727,10 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                             <div className="flex items-center gap-1.5 mt-1.5">
                               <span className="text-[10px] text-[#8d7c71] font-semibold">Rol:</span>
                               <select
-                                value={collab.rol || 'empleado'}
+                                value={normalizedRoleValue}
                                 disabled={updatingRoleId === collab.id}
                                 onChange={(e) =>
-                                  handleRoleChange(collab.id, e.target.value as 'administrador' | 'empleado')
+                                  handleRoleChange(collab, e.target.value as 'administrador' | 'cajero')
                                 }
                                 className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border focus:outline-none transition-colors cursor-pointer ${
                                   isCollabAdmin
@@ -716,7 +739,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                                 }`}
                                 title="Cambiar rol del colaborador"
                               >
-                                <option value="empleado">Empleado (Cajero)</option>
+                                <option value="cajero">Empleado (Cajero)</option>
                                 <option value="administrador">Administrador (Gerente)</option>
                               </select>
                               {updatingRoleId === collab.id && (
@@ -725,25 +748,6 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                                 </span>
                               )}
                             </div>
-
-                            {collab.password && (
-                              <div className="flex items-center gap-1 mt-1 text-[10px] text-[#8d7c71]">
-                                <span>Clave:</span>
-                                <span className="font-mono font-bold text-[#111c2d] bg-[#FAF8F5] px-1.5 py-0.2 rounded">
-                                  {isPasswordShown ? collab.password : '••••••••'}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => togglePasswordVisibility(collab.id)}
-                                  className="text-[#8d4b00] hover:underline cursor-pointer ml-0.5"
-                                  title="Mostrar / Ocultar Contraseña"
-                                >
-                                  <span className="material-symbols-outlined text-[13px] align-middle">
-                                    {isPasswordShown ? 'visibility_off' : 'visibility'}
-                                  </span>
-                                </button>
-                              </div>
-                            )}
                           </div>
                         </div>
 
@@ -848,9 +852,10 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                   <input
                     type="text"
                     required
+                    minLength={6}
                     value={newCollabPassword}
                     onChange={(e) => setNewCollabPassword(e.target.value)}
-                    placeholder="Mínimo 5 caracteres"
+                    placeholder="Mínimo 6 caracteres"
                     className="w-full pl-9 pr-3 py-2.5 bg-[#FAF8F5] border border-[#E8E2D8] rounded-xl text-xs font-mono font-bold text-[#111c2d] focus:outline-none focus:border-[#8d4b00] focus:bg-white transition-colors"
                   />
                 </div>
@@ -865,10 +870,10 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                   Rol y Nivel de Acceso <span className="text-[#ba1a1a]">*</span>
                 </label>
                 <div className="grid grid-cols-1 gap-2.5">
-                  {/* Option 1: Empleado */}
+                  {/* Option 1: Cajero / Empleado */}
                   <label
                     className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
-                      newCollabRole === 'empleado'
+                      newCollabRole === 'cajero'
                         ? 'border-[#0051d5] bg-[#eff6ff] ring-1 ring-[#0051d5]'
                         : 'border-[#E8E2D8] bg-[#FAF8F5] hover:bg-white'
                     }`}
@@ -876,9 +881,9 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                     <input
                       type="radio"
                       name="collabRole"
-                      value="empleado"
-                      checked={newCollabRole === 'empleado'}
-                      onChange={() => setNewCollabRole('empleado')}
+                      value="cajero"
+                      checked={newCollabRole === 'cajero'}
+                      onChange={() => setNewCollabRole('cajero')}
                       className="mt-0.5 text-[#0051d5] focus:ring-0"
                     />
                     <div className="flex-1 text-left">

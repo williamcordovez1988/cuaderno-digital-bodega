@@ -19,6 +19,10 @@ const entries = [
     in: 'src/server/handlers/whatsappSale.ts',
     out: 'api/webhooks/whatsapp-sale.mjs',
   },
+  {
+    in: 'src/server/handlers/manageStaffUser.ts',
+    out: 'api/org/staff.mjs',
+  },
 ];
 
 async function run() {
