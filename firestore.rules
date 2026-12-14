@@ -21,12 +21,12 @@ service cloud.firestore {
 
     function isOwnerRole() {
       return isSignedIn() && (
-        getProfile().rol == 'dueño' || getProfile().rol == 'dueno'
+        getProfile().rol == 'dueño' || getProfile().rol == 'dueno' || getProfile().rol == 'super_admin'
       );
     }
 
     function isValidRole(role) {
-      return role in ['dueño', 'dueno', 'administrador', 'empleado'];
+      return role in ['dueño', 'dueno', 'administrador', 'empleado'] || (role == 'super_admin' && isSuperAdmin());
     }
 
     function isMemberOf(orgId) {

@@ -110,11 +110,13 @@ export const Header: React.FC<HeaderProps> = ({
                       ? 'bg-[#ede9fe] text-[#6d28d9]'
                       : 'bg-[#dbeafe] text-[#1d4ed8]'
                   }`}>
-                    {isUserOwner ? 'DUEÑO' : isUserAdmin ? 'ADMIN' : 'CAJERO'}
+                    {isCreatorSuperAdmin || userRole === 'super_admin' ? 'SUPER ADMIN' : isUserOwner ? 'DUEÑO' : isUserAdmin ? 'ADMIN' : 'CAJERO'}
                   </span>
                 </div>
                 <p className="text-[10px] sm:text-xs text-[#554336] truncate hidden xs:block">
-                  {isUserEmployee
+                  {isCreatorSuperAdmin || userRole === 'super_admin'
+                    ? 'Super Administrador SaaS'
+                    : isUserEmployee
                     ? 'Mostrador & Caja'
                     : isUserAdmin
                     ? 'Administración'
@@ -253,7 +255,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </span>
                   <span className="text-[10px] font-semibold text-[#8d4b00] flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#006c4a]" />
-                    {isUserOwner ? 'Dueño' : isUserAdmin ? 'Admin' : 'Bodeguero'}
+                    {isCreatorSuperAdmin || userRole === 'super_admin' ? 'Super Admin' : isUserOwner ? 'Dueño' : isUserAdmin ? 'Admin' : 'Bodeguero'}
                   </span>
                 </div>
               </button>

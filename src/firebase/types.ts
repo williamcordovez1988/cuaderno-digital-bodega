@@ -64,12 +64,12 @@ export function isTrialPlan(plan?: string | null, status?: string | null): boole
   return p === 'trial' || p === 'prueba' || p === 'gratuito' || p === 'basico';
 }
 
-export type UserRole = 'dueño' | 'dueno' | 'administrador' | 'empleado' | string;
+export type UserRole = 'dueño' | 'dueno' | 'administrador' | 'empleado' | 'super_admin' | string;
 
 export function isOwner(role?: string | null): boolean {
   if (!role) return false;
   const r = role.toLowerCase().trim();
-  return r === 'dueno' || r === 'dueño';
+  return r === 'dueno' || r === 'dueño' || r === 'super_admin';
 }
 
 export function isAdmin(role?: string | null): boolean {
@@ -108,7 +108,8 @@ export interface UserProfile {
   id: string;
   user_id: string;
   organization_id: string;
-  rol: 'dueño' | 'dueno' | 'administrador' | 'empleado' | string;
+  rol: 'dueño' | 'dueno' | 'administrador' | 'empleado' | 'super_admin' | string;
+  role?: string;
   nombre?: string;
   email?: string;
   password?: string;

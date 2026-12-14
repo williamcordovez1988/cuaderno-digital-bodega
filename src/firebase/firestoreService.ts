@@ -1603,7 +1603,7 @@ export async function updateOrganizationInfo(
     );
     for (const p of profSnap.docs) {
       const pData = p.data();
-      if (pData.rol === 'dueño' || pData.rol === 'dueno') {
+      if (pData.rol === 'dueño' || pData.rol === 'dueno' || pData.rol === 'super_admin') {
         await setDoc(
           doc(db, PROFILES_COLLECTION, p.id),
           {

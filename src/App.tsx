@@ -50,7 +50,7 @@ import {
 } from './firebase/firestoreService';
 import {
   fetchUserProfileAndOrg,
-  createProfileForExistingUser,
+  ensureUserTenantSession,
   logout as authLogout,
   AuthSession,
   getActiveStoredSession,
@@ -192,10 +192,7 @@ export default function App() {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (user) {
         try {
-          let session = await fetchUserProfileAndOrg(user.uid);
-          if (!session) {
-            session = await createProfileForExistingUser(user);
-          }
+          const session = await ensureUserTenantSession(user);
 
           const isSuper = isSuperAdmin(user.email || session.profile?.email);
           const isPending = !isSuper && (

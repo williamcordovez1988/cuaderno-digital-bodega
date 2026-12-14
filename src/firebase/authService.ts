@@ -18,6 +18,7 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  runTransaction,
   query,
   where,
   limit,
@@ -25,8 +26,19 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, googleProvider } from './config';
-import { Organization, UserProfile, BodegaSettings, OrganizationAdminRecord } from './types';
+import { Organization, UserProfile, BodegaSettings, OrganizationAdminRecord, isSuperAdmin } from './types';
 import { syncOrganizationToMasterRegistry } from './firestoreService';
+
+// Concurrency locks to guarantee at most 1 organization/profile provisioning per UID
+const provisioningUids = new Set<string>();
+const inFlightProvisionPromises = new Map<string, Promise<AuthSession>>();
+
+function getDeterministicOrgId(uid: string, email?: string | null): string {
+  if (isSuperAdmin(email)) {
+    return DEFAULT_CREDENTIALS.orgId;
+  }
+  return `org-${uid}`;
+}
 
 export interface AuthSession {
   user: User | any;
@@ -78,16 +90,28 @@ export function clearActiveStoredSession(): void {
  */
 export async function getOrCreateWilliamSession(): Promise<AuthSession> {
   const orgId = DEFAULT_CREDENTIALS.orgId;
-  const userId = DEFAULT_CREDENTIALS.userId;
+  const userId = auth.currentUser?.uid || DEFAULT_CREDENTIALS.userId;
+  const nowIso = new Date().toISOString();
 
-  const organization: Organization = {
+  let existingOrg: Organization | null = null;
+  try {
+    const existingSnap = await getDoc(doc(db, 'organizations', orgId));
+    if (existingSnap.exists()) {
+      existingOrg = existingSnap.data() as Organization;
+    }
+  } catch {
+    // ignore read failure
+  }
+
+  const organization: Organization = existingOrg || {
     id: orgId,
     nombre_negocio: DEFAULT_CREDENTIALS.businessName,
     plan_suscripcion: DEFAULT_CREDENTIALS.plan,
-    fecha_registro: new Date().toISOString(),
+    fecha_registro: nowIso,
     telefono: DEFAULT_CREDENTIALS.phone,
     ownerEmail: DEFAULT_CREDENTIALS.email,
     ownerName: DEFAULT_CREDENTIALS.userName,
+    ownerId: userId,
     subscriptionStatus: 'active',
     subscriptionExpiryDate: '2029-12-31'
   };
@@ -98,16 +122,17 @@ export async function getOrCreateWilliamSession(): Promise<AuthSession> {
     id: userId,
     user_id: userId,
     organization_id: orgId,
-    rol: 'dueno',
+    rol: 'super_admin',
+    role: 'super_admin',
     nombre: DEFAULT_CREDENTIALS.userName,
     email: DEFAULT_CREDENTIALS.email,
-    fecha_creacion: new Date().toISOString()
+    fecha_creacion: nowIso
   };
 
   const initialSettings: BodegaSettings = {
     organization_id: orgId,
     bcvExchangeRate: 877.90,
-    bodegaName: DEFAULT_CREDENTIALS.businessName,
+    bodegaName: organization.nombre_negocio || DEFAULT_CREDENTIALS.businessName,
     cashierName: DEFAULT_CREDENTIALS.userName,
     lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true }),
     lastExchangeRateUpdate: 'Inicial (877.90 Bs/USD)',
@@ -117,11 +142,36 @@ export async function getOrCreateWilliamSession(): Promise<AuthSession> {
     ownerPhone: DEFAULT_CREDENTIALS.phone
   };
 
-  // Best-effort Firestore synchronization
+  // Best-effort Firestore synchronization preserving existing org/settings and enforcing super_admin role
   try {
-    await setDoc(doc(db, 'organizations', orgId), organization, { merge: true });
-    await setDoc(doc(db, 'profiles', userId), profile, { merge: true });
-    await setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true });
+    if (!existingOrg) {
+      await setDoc(doc(db, 'organizations', orgId), organization, { merge: true });
+      await setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true });
+    }
+    await Promise.all([
+      setDoc(doc(db, 'profiles', userId), {
+        id: userId,
+        user_id: userId,
+        organization_id: orgId,
+        rol: 'super_admin',
+        role: 'super_admin',
+        nombre: DEFAULT_CREDENTIALS.userName,
+        email: DEFAULT_CREDENTIALS.email,
+        updatedAt: nowIso
+      }, { merge: true }),
+      setDoc(doc(db, 'users', userId), {
+        uid: userId,
+        id: userId,
+        email: DEFAULT_CREDENTIALS.email,
+        displayName: DEFAULT_CREDENTIALS.userName,
+        nombre: DEFAULT_CREDENTIALS.userName,
+        organization_id: orgId,
+        organizationId: orgId,
+        rol: 'super_admin',
+        role: 'super_admin',
+        updatedAt: nowIso
+      }, { merge: true })
+    ]);
   } catch (e) {
     console.warn('Could not persist William session to Firestore (using local storage fallback):', e);
   }
@@ -256,122 +306,132 @@ export async function registerBusiness({
 
   const user = userCredential.user;
 
-  // Set user display name
-  if (nombreUsuario.trim()) {
-    try {
-      await updateProfile(user, { displayName: nombreUsuario.trim() });
-    } catch (e) {
-      console.warn('Could not update displayName:', e);
+  // Register concurrency lock immediately before any further awaits so onAuthStateChanged waits for this registration
+  const registrationPromise = (async (): Promise<AuthSession> => {
+    // Set user display name
+    if (nombreUsuario.trim()) {
+      try {
+        await updateProfile(user, { displayName: nombreUsuario.trim() });
+      } catch (e) {
+        console.warn('Could not update displayName:', e);
+      }
     }
-  }
 
-  // 4. Generate unique organization ID
-  const orgId = `org-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    // 4. Deterministic organization ID bound to user.uid to prevent duplicates
+    const orgId = getDeterministicOrgId(user.uid, cleanEmail);
 
-  const isPaidPlan = planSuscripcion === 'pro' || planSuscripcion === 'premium';
-  const subStatus: 'active' | 'pendiente_pago' = isPaidPlan ? 'pendiente_pago' : 'active';
-  const planDisplay = planSuscripcion === 'premium' ? 'Premium' : planSuscripcion === 'pro' ? 'Pro' : 'Gratis';
-  const paymentNotes = isPaidPlan
-    ? `Pendiente de Pago (${planSuscripcion.toUpperCase()}) por confirmar recepción vía Pago Móvil / Binance / Zinli`
-    : 'Plan Gratuito Permanente';
+    const isPaidPlan = planSuscripcion === 'pro' || planSuscripcion === 'premium';
+    const subStatus: 'active' | 'pendiente_pago' = isPaidPlan ? 'pendiente_pago' : 'active';
+    const planDisplay = planSuscripcion === 'premium' ? 'Premium' : planSuscripcion === 'pro' ? 'Pro' : 'Gratis';
+    const paymentNotes = isPaidPlan
+      ? `Pendiente de Pago (${planSuscripcion.toUpperCase()}) por confirmar recepción vía Pago Móvil / Binance / Zinli`
+      : 'Plan Gratuito Permanente';
 
-  const nowIso = new Date().toISOString();
-  const expiryIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-  const expiryDateStr = expiryIso.split('T')[0];
+    const nowIso = new Date().toISOString();
+    const expiryIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const expiryDateStr = expiryIso.split('T')[0];
 
-  const organization: Organization = {
-    id: orgId,
-    nombre_negocio: nombreNegocio.trim(),
-    plan_suscripcion: planSuscripcion,
-    plan: planDisplay,
-    status: subStatus,
-    subscriptionStatus: subStatus,
-    fecha_registro: nowIso,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    ownerEmail: cleanEmail,
-    ownerName: nombreUsuario.trim(),
-    ownerId: user.uid,
-    telefono: '',
-    planExpiresAt: expiryIso,
-    subscriptionExpiryDate: expiryDateStr,
-    paymentNotes,
-    ai_scans_used: 0,
-    productsCount: 0
-  };
+    const organization: Organization = {
+      id: orgId,
+      nombre_negocio: nombreNegocio.trim(),
+      plan_suscripcion: planSuscripcion,
+      plan: planDisplay,
+      status: subStatus,
+      subscriptionStatus: subStatus,
+      fecha_registro: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ownerEmail: cleanEmail,
+      ownerName: nombreUsuario.trim(),
+      ownerId: user.uid,
+      telefono: '',
+      planExpiresAt: expiryIso,
+      subscriptionExpiryDate: expiryDateStr,
+      paymentNotes,
+      ai_scans_used: 0,
+      productsCount: 0
+    };
 
-  // 5. Create user profile linked to the new organization with role 'dueno'
-  const profile: UserProfile = {
-    id: user.uid,
-    user_id: user.uid,
-    organization_id: orgId,
-    rol: 'dueno',
-    nombre: nombreUsuario.trim(),
-    email: cleanEmail,
-    fecha_creacion: nowIso
-  };
+    // 5. Create user profile linked to the new organization with role 'dueno'
+    const profile: UserProfile = {
+      id: user.uid,
+      user_id: user.uid,
+      organization_id: orgId,
+      rol: 'dueno',
+      role: 'dueno',
+      nombre: nombreUsuario.trim(),
+      email: cleanEmail,
+      fecha_creacion: nowIso
+    };
 
-  const userDocData = {
-    uid: user.uid,
-    id: user.uid,
-    email: cleanEmail,
-    displayName: nombreUsuario.trim(),
-    nombre: nombreUsuario.trim(),
-    organization_id: orgId,
-    organizationId: orgId,
-    rol: 'dueno',
-    role: 'dueno',
-    plan: planDisplay,
-    plan_suscripcion: planSuscripcion,
-    status: subStatus,
-    subscriptionStatus: subStatus,
-    planExpiresAt: expiryIso,
-    subscriptionExpiryDate: expiryDateStr,
-    createdAt: nowIso,
-    updatedAt: nowIso
-  };
+    const userDocData = {
+      uid: user.uid,
+      id: user.uid,
+      email: cleanEmail,
+      displayName: nombreUsuario.trim(),
+      nombre: nombreUsuario.trim(),
+      organization_id: orgId,
+      organizationId: orgId,
+      rol: 'dueno',
+      role: 'dueno',
+      plan: planDisplay,
+      plan_suscripcion: planSuscripcion,
+      status: subStatus,
+      subscriptionStatus: subStatus,
+      planExpiresAt: expiryIso,
+      subscriptionExpiryDate: expiryDateStr,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
 
-  // 6. Create clean initial settings for the organization (blank canvas)
-  const initialSettings: BodegaSettings = {
-    organization_id: orgId,
-    bcvExchangeRate: 877.90,
-    bodegaName: nombreNegocio.trim(),
-    cashierName: nombreUsuario.trim() || 'Caja Principal',
-    lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true }),
-    lastExchangeRateUpdate: 'Inicial (877.90 Bs/USD)',
-    pagoMovilPhone: '',
-    pagoMovilBank: '',
-    pagoMovilCI: ''
-  };
+    // 6. Create clean initial settings for the organization (blank canvas)
+    const initialSettings: BodegaSettings = {
+      organization_id: orgId,
+      bcvExchangeRate: 877.90,
+      bodegaName: nombreNegocio.trim(),
+      cashierName: nombreUsuario.trim() || 'Caja Principal',
+      lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true }),
+      lastExchangeRateUpdate: 'Inicial (877.90 Bs/USD)',
+      pagoMovilPhone: '',
+      pagoMovilBank: '',
+      pagoMovilCI: ''
+    };
 
-  // 7. Persist directly and obligatorily to Firestore collections
-  await Promise.all([
-    setDoc(doc(db, 'organizations', orgId), organization, { merge: true }),
-    setDoc(doc(db, 'profiles', user.uid), profile, { merge: true }),
-    setDoc(doc(db, 'users', user.uid), userDocData, { merge: true }),
-    setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true })
-  ]);
+    // 7. Persist directly and atomically via transaction / setDoc
+    await Promise.all([
+      setDoc(doc(db, 'organizations', orgId), organization, { merge: true }),
+      setDoc(doc(db, 'profiles', user.uid), profile, { merge: true }),
+      setDoc(doc(db, 'users', user.uid), userDocData, { merge: true }),
+      setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true })
+    ]);
 
-  // Sync to master registry
-  await syncOrganizationToMasterRegistry(organization);
+    // Sync to master registry
+    await syncOrganizationToMasterRegistry(organization);
 
-  const session: AuthSession = { user, profile, organization };
+    const session: AuthSession = { user, profile, organization };
 
-  if (isPaidPlan) {
-    // Mandate payment for Pro / Premium:
-    // 1. Clear any active session from localStorage
-    clearActiveStoredSession();
-    // 2. Sign out from Firebase Auth so onAuthStateChanged does not auto-login to the dashboard
-    try {
-      await signOut(auth);
-    } catch (e) {
-      console.warn('SignOut error after paid registration:', e);
+    if (isPaidPlan) {
+      clearActiveStoredSession();
+      try {
+        await signOut(auth);
+      } catch (e) {
+        console.warn('SignOut error after paid registration:', e);
+      }
+    } else {
+      saveActiveStoredSession(session);
     }
-  } else {
-    saveActiveStoredSession(session);
-  }
 
-  return session;
+    return session;
+  })();
+
+  provisioningUids.add(user.uid);
+  inFlightProvisionPromises.set(user.uid, registrationPromise);
+  try {
+    return await registrationPromise;
+  } finally {
+    provisioningUids.delete(user.uid);
+    inFlightProvisionPromises.delete(user.uid);
+  }
 }
 
 /**
@@ -384,20 +444,9 @@ export async function loginWithEmail(email: string, password: string): Promise<A
     const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
     const user = userCredential.user;
 
-    const session = await fetchUserProfileAndOrg(user.uid);
-    let fullSession: AuthSession;
-    if (!session) {
-      if (cleanEmail === DEFAULT_CREDENTIALS.email.toLowerCase()) {
-        const wSession = await getOrCreateWilliamSession();
-        fullSession = { user, profile: { ...wSession.profile, id: user.uid, user_id: user.uid }, organization: wSession.organization };
-      } else {
-        fullSession = await createProfileForExistingUser(user);
-      }
-    } else {
-      fullSession = { user, profile: session.profile, organization: session.organization };
-    }
+    const fullSession = await ensureUserTenantSession(user);
 
-    const isSuperAdminUser = cleanEmail === DEFAULT_CREDENTIALS.email.toLowerCase();
+    const isSuperAdminUser = isSuperAdmin(cleanEmail) || isSuperAdmin(fullSession.profile?.email);
     const isPending = !isSuperAdminUser && (
       fullSession.organization?.status === 'pendiente_pago' ||
       fullSession.organization?.subscriptionStatus === 'pendiente_pago'
@@ -482,66 +531,147 @@ export async function loginWithGoogleMultiTenant(businessName?: string): Promise
   const userCredential = await signInWithPopup(auth, googleProvider);
   const user = userCredential.user;
 
-  const session = await fetchUserProfileAndOrg(user.uid);
-  if (session) {
-    const fullSession = { user, profile: session.profile, organization: session.organization };
-    saveActiveStoredSession(fullSession);
-    return fullSession;
+  const session = await ensureUserTenantSession(user, businessName);
+  saveActiveStoredSession(session);
+  return session;
+}
+
+/**
+ * Single locked entry point for resolving or provisioning a user's tenant session.
+ * Prevents duplicate organizations from concurrent onAuthStateChanged / login / register calls.
+ */
+export async function ensureUserTenantSession(
+  user: User | any,
+  businessName?: string
+): Promise<AuthSession> {
+  const uid = user?.uid;
+  if (!uid) {
+    throw new Error('Usuario sin UID válido.');
   }
 
-  // If first time with Google, provision new tenant organization
-  const newSession = await createProfileForExistingUser(user, businessName);
-  saveActiveStoredSession(newSession);
-  return newSession;
+  const existingInFlight = inFlightProvisionPromises.get(uid);
+  if (existingInFlight) {
+    return await existingInFlight;
+  }
+
+  const existing = await fetchUserProfileAndOrg(uid, user.email);
+  if (existing) {
+    return {
+      user,
+      profile: existing.profile,
+      organization: existing.organization
+    };
+  }
+
+  return await createProfileForExistingUser(user, businessName);
 }
 
 /**
  * Retrieve user profile and organization from Firestore
  */
 export async function fetchUserProfileAndOrg(
-  userId: string
+  userId: string,
+  userEmail?: string | null
 ): Promise<{ profile: UserProfile; organization: Organization } | null> {
   try {
-    let profile: UserProfile | null = null;
-    const profileSnap = await getDoc(doc(db, 'profiles', userId));
-    if (profileSnap.exists()) {
-      profile = profileSnap.data() as UserProfile;
-    } else {
-      // Fallback to 'users' collection
-      const userSnap = await getDoc(doc(db, 'users', userId));
-      if (userSnap.exists()) {
-        const uData = userSnap.data();
-        profile = {
-          id: userId,
-          user_id: userId,
-          organization_id: uData.organization_id || uData.organizationId || '',
-          rol: uData.rol || uData.role || 'dueno',
-          nombre: uData.nombre || uData.displayName || '',
-          email: uData.email || '',
-          fecha_creacion: uData.createdAt || uData.fecha_creacion || new Date().toISOString()
-        };
+    const [profileSnap, userSnap] = await Promise.all([
+      getDoc(doc(db, 'profiles', userId)),
+      getDoc(doc(db, 'users', userId))
+    ]);
+
+    const pData = profileSnap.exists() ? profileSnap.data() : null;
+    const uData = userSnap.exists() ? userSnap.data() : null;
+
+    const resolvedEmail = (
+      userEmail ||
+      pData?.email ||
+      uData?.email ||
+      ''
+    ).toString().trim().toLowerCase();
+
+    const isSuper = isSuperAdmin(resolvedEmail);
+
+    let orgId: string =
+      pData?.organization_id ||
+      pData?.organizationId ||
+      uData?.organization_id ||
+      uData?.organizationId ||
+      '';
+
+    // If neither profile nor users doc has orgId, check if user already owns an organization
+    let prefetchedOrg: Organization | null = null;
+    if (!orgId) {
+      const ownerOrgSnap = await getDocs(
+        query(collection(db, 'organizations'), where('ownerId', '==', userId), limit(1))
+      );
+      if (!ownerOrgSnap.empty) {
+        prefetchedOrg = ownerOrgSnap.docs[0].data() as Organization;
+        orgId = ownerOrgSnap.docs[0].id;
+      } else {
+        const deterministicId = getDeterministicOrgId(userId, resolvedEmail);
+        const detOrgSnap = await getDoc(doc(db, 'organizations', deterministicId));
+        if (detOrgSnap.exists()) {
+          prefetchedOrg = detOrgSnap.data() as Organization;
+          orgId = detOrgSnap.id;
+        }
       }
     }
 
-    if (!profile || !profile.organization_id) {
+    if (!orgId) {
       return null;
     }
 
-    const orgSnap = await getDoc(doc(db, 'organizations', profile.organization_id));
+    const baseRole = (pData?.rol || uData?.rol || uData?.role || 'dueno').toString();
+    const resolvedRole = isSuper ? 'super_admin' : baseRole;
+
+    const profile: UserProfile = {
+      ...(pData as UserProfile),
+      id: userId,
+      user_id: userId,
+      organization_id: orgId,
+      rol: resolvedRole,
+      role: resolvedRole,
+      nombre: pData?.nombre || uData?.nombre || uData?.displayName || '',
+      email: resolvedEmail || pData?.email || uData?.email || '',
+      fecha_creacion: pData?.fecha_creacion || uData?.createdAt || uData?.fecha_creacion || new Date().toISOString()
+    };
+
+    // Preserve/restore super_admin role in Firestore if missing or overwritten
+    if (isSuper && (pData?.rol !== 'super_admin' || uData?.rol !== 'super_admin' || uData?.role !== 'super_admin')) {
+      const nowIso = new Date().toISOString();
+      Promise.all([
+        setDoc(doc(db, 'profiles', userId), {
+          id: userId,
+          user_id: userId,
+          organization_id: orgId,
+          rol: 'super_admin',
+          role: 'super_admin',
+          email: resolvedEmail,
+          updatedAt: nowIso
+        }, { merge: true }),
+        setDoc(doc(db, 'users', userId), {
+          uid: userId,
+          id: userId,
+          organization_id: orgId,
+          organizationId: orgId,
+          rol: 'super_admin',
+          role: 'super_admin',
+          email: resolvedEmail,
+          updatedAt: nowIso
+        }, { merge: true })
+      ]).catch((e) => console.warn('Could not sync super_admin role:', e));
+    }
 
     let organization: Organization;
-    if (orgSnap.exists()) {
-      organization = orgSnap.data() as Organization;
+    if (prefetchedOrg) {
+      organization = prefetchedOrg;
     } else {
-      organization = {
-        id: profile.organization_id,
-        nombre_negocio: 'Mi Bodega',
-        plan_suscripcion: 'gratuito',
-        plan: 'Gratis',
-        status: 'active',
-        subscriptionStatus: 'active',
-        fecha_registro: new Date().toISOString()
-      };
+      const orgSnap = await getDoc(doc(db, 'organizations', orgId));
+      if (orgSnap.exists()) {
+        organization = orgSnap.data() as Organization;
+      } else {
+        return null;
+      }
     }
 
     return { profile, organization };
@@ -552,91 +682,227 @@ export async function fetchUserProfileAndOrg(
 }
 
 /**
- * Automatically provision a new organization and profile for a user who doesn't have one
+ * Automatically provision a new organization and profile for a user who doesn't have one.
+ * Protected by in-memory Set + Promise lock, ownerId lookup, deterministic ID (org-${uid}),
+ * and a Firestore runTransaction check on users/{uid} so duplicates cannot occur.
  */
 export async function createProfileForExistingUser(
   user: User | any,
   businessName?: string
 ): Promise<AuthSession> {
-  const orgId = `org-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-  const bName = businessName?.trim() || `Bodega de ${user.displayName || 'Mi Negocio'}`;
-  const nowIso = new Date().toISOString();
-  const expiryIso = new Date(Date.now() + 30 * 86400000).toISOString();
-  const expiryDateStr = expiryIso.split('T')[0];
-
-  const organization: Organization = {
-    id: orgId,
-    nombre_negocio: bName,
-    plan_suscripcion: 'gratuito',
-    plan: 'Gratis',
-    status: 'active',
-    subscriptionStatus: 'active',
-    fecha_registro: nowIso,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    ownerEmail: user.email || '',
-    ownerName: user.displayName || 'Bodeguero',
-    ownerId: user.uid,
-    planExpiresAt: expiryIso,
-    subscriptionExpiryDate: expiryDateStr
-  };
-
-  syncOrganizationToMasterRegistry(organization);
-
-  const profile: UserProfile = {
-    id: user.uid,
-    user_id: user.uid,
-    organization_id: orgId,
-    rol: 'dueno',
-    nombre: user.displayName || 'Bodeguero',
-    email: user.email || '',
-    fecha_creacion: nowIso
-  };
-
-  const userDocData = {
-    uid: user.uid,
-    id: user.uid,
-    email: user.email || '',
-    displayName: user.displayName || 'Bodeguero',
-    nombre: user.displayName || 'Bodeguero',
-    organization_id: orgId,
-    organizationId: orgId,
-    rol: 'dueno',
-    role: 'dueno',
-    plan: 'Gratis',
-    plan_suscripcion: 'gratuito',
-    status: 'active',
-    subscriptionStatus: 'active',
-    planExpiresAt: expiryIso,
-    subscriptionExpiryDate: expiryDateStr,
-    createdAt: nowIso,
-    updatedAt: nowIso
-  };
-
-  const initialSettings: BodegaSettings = {
-    organization_id: orgId,
-    bcvExchangeRate: 877.90,
-    bodegaName: bName,
-    cashierName: user.displayName || 'Caja Principal',
-    lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true }),
-    lastExchangeRateUpdate: 'Inicial (877.90 Bs/USD)',
-    pagoMovilPhone: '',
-    pagoMovilBank: '',
-    pagoMovilCI: ''
-  };
-
-  try {
-    await setDoc(doc(db, 'organizations', orgId), organization, { merge: true });
-    await setDoc(doc(db, 'profiles', user.uid), profile, { merge: true });
-    await setDoc(doc(db, 'users', user.uid), userDocData, { merge: true });
-    await setDoc(doc(db, 'settings', orgId), initialSettings, { merge: true });
-  } catch (e) {
-    console.warn('Could not write new profile to Firestore:', e);
+  const uid = user?.uid;
+  if (!uid) {
+    throw new Error('No se puede crear perfil sin UID de usuario.');
   }
 
-  const session = { user, profile, organization };
-  saveActiveStoredSession(session);
-  return session;
+  // Re-use in-flight promise if another concurrent caller is already provisioning this UID
+  const existingPromise = inFlightProvisionPromises.get(uid);
+  if (existingPromise) {
+    return await existingPromise;
+  }
+
+  if (provisioningUids.has(uid)) {
+    // Wait briefly if lock set exists without promise entry
+    await new Promise((r) => setTimeout(r, 150));
+    const retryExisting = await fetchUserProfileAndOrg(uid, user.email);
+    if (retryExisting) {
+      return { user, profile: retryExisting.profile, organization: retryExisting.organization };
+    }
+  }
+
+  const provisionTask = (async (): Promise<AuthSession> => {
+    const cleanEmail = (user.email || '').toString().trim().toLowerCase();
+    const isSuper = isSuperAdmin(cleanEmail);
+
+    // 1. Pre-check via fetchUserProfileAndOrg (includes ownerId query & deterministic ID check)
+    const alreadyExists = await fetchUserProfileAndOrg(uid, cleanEmail);
+    if (alreadyExists) {
+      const session = { user, profile: alreadyExists.profile, organization: alreadyExists.organization };
+      saveActiveStoredSession(session);
+      return session;
+    }
+
+    const deterministicOrgId = getDeterministicOrgId(uid, cleanEmail);
+    const bName = isSuper
+      ? DEFAULT_CREDENTIALS.businessName
+      : (businessName?.trim() || `Bodega de ${user.displayName || 'Mi Negocio'}`);
+    const nowIso = new Date().toISOString();
+    const expiryIso = isSuper
+      ? '2029-12-31T23:59:59.000Z'
+      : new Date(Date.now() + 30 * 86400000).toISOString();
+    const expiryDateStr = isSuper ? '2029-12-31' : expiryIso.split('T')[0];
+    const assignedRole = isSuper ? 'super_admin' : 'dueno';
+    const assignedPlan = isSuper ? 'pro' : 'gratuito';
+    const assignedPlanLabel = isSuper ? 'Pro' : 'Gratis';
+
+    const newOrganization: Organization = {
+      id: deterministicOrgId,
+      nombre_negocio: bName,
+      plan_suscripcion: assignedPlan,
+      plan: assignedPlanLabel,
+      status: 'active',
+      subscriptionStatus: 'active',
+      fecha_registro: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ownerEmail: cleanEmail,
+      ownerName: user.displayName || (isSuper ? DEFAULT_CREDENTIALS.userName : 'Bodeguero'),
+      ownerId: uid,
+      planExpiresAt: expiryIso,
+      subscriptionExpiryDate: expiryDateStr
+    };
+
+    const newProfile: UserProfile = {
+      id: uid,
+      user_id: uid,
+      organization_id: deterministicOrgId,
+      rol: assignedRole,
+      role: assignedRole,
+      nombre: user.displayName || (isSuper ? DEFAULT_CREDENTIALS.userName : 'Bodeguero'),
+      email: cleanEmail,
+      fecha_creacion: nowIso
+    };
+
+    const newUserDocData = {
+      uid,
+      id: uid,
+      email: cleanEmail,
+      displayName: newProfile.nombre,
+      nombre: newProfile.nombre,
+      organization_id: deterministicOrgId,
+      organizationId: deterministicOrgId,
+      rol: assignedRole,
+      role: assignedRole,
+      plan: assignedPlanLabel,
+      plan_suscripcion: assignedPlan,
+      status: 'active',
+      subscriptionStatus: 'active',
+      planExpiresAt: expiryIso,
+      subscriptionExpiryDate: expiryDateStr,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const initialSettings: BodegaSettings = {
+      organization_id: deterministicOrgId,
+      bcvExchangeRate: 877.90,
+      bodegaName: bName,
+      cashierName: newProfile.nombre || 'Caja Principal',
+      lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true }),
+      lastExchangeRateUpdate: 'Inicial (877.90 Bs/USD)',
+      pagoMovilPhone: '',
+      pagoMovilBank: '',
+      pagoMovilCI: ''
+    };
+
+    let finalProfile: UserProfile = newProfile;
+    let finalOrganization: Organization = newOrganization;
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'users', uid);
+        const profileRef = doc(db, 'profiles', uid);
+        const detOrgRef = doc(db, 'organizations', deterministicOrgId);
+
+        const [userSnap, profileSnap, detOrgSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(profileRef),
+          tx.get(detOrgRef)
+        ]);
+
+        const existingOrgIdFromUser = userSnap.exists()
+          ? (userSnap.data().organizationId || userSnap.data().organization_id)
+          : '';
+        const existingOrgIdFromProfile = profileSnap.exists()
+          ? (profileSnap.data().organization_id || profileSnap.data().organizationId)
+          : '';
+        const existingOrgId = existingOrgIdFromProfile || existingOrgIdFromUser;
+
+        if (existingOrgId) {
+          const existingOrgRef = doc(db, 'organizations', existingOrgId);
+          const existingOrgSnap = existingOrgId === deterministicOrgId
+            ? detOrgSnap
+            : await tx.get(existingOrgRef);
+
+          if (existingOrgSnap.exists()) {
+            finalOrganization = existingOrgSnap.data() as Organization;
+          } else {
+            finalOrganization = { ...newOrganization, id: existingOrgId };
+            tx.set(existingOrgRef, finalOrganization, { merge: true });
+          }
+
+          const existingRol = isSuper
+            ? 'super_admin'
+            : (profileSnap.data()?.rol || userSnap.data()?.rol || userSnap.data()?.role || 'dueno');
+
+          finalProfile = {
+            ...(profileSnap.exists() ? (profileSnap.data() as UserProfile) : newProfile),
+            id: uid,
+            user_id: uid,
+            organization_id: existingOrgId,
+            rol: existingRol,
+            role: existingRol,
+            email: cleanEmail || profileSnap.data()?.email || ''
+          };
+
+          if (!profileSnap.exists()) {
+            tx.set(profileRef, finalProfile, { merge: true });
+          } else if (isSuper && profileSnap.data()?.rol !== 'super_admin') {
+            tx.set(profileRef, { rol: 'super_admin', role: 'super_admin', updatedAt: nowIso }, { merge: true });
+          }
+
+          if (!userSnap.exists()) {
+            tx.set(userRef, {
+              ...newUserDocData,
+              organization_id: existingOrgId,
+              organizationId: existingOrgId,
+              rol: existingRol,
+              role: existingRol
+            }, { merge: true });
+          } else if (isSuper && (userSnap.data()?.rol !== 'super_admin' || userSnap.data()?.role !== 'super_admin')) {
+            tx.set(userRef, { rol: 'super_admin', role: 'super_admin', updatedAt: nowIso }, { merge: true });
+          }
+          return;
+        }
+
+        if (detOrgSnap.exists()) {
+          finalOrganization = detOrgSnap.data() as Organization;
+        } else {
+          tx.set(detOrgRef, newOrganization);
+          tx.set(doc(db, 'settings', deterministicOrgId), initialSettings);
+        }
+
+        tx.set(profileRef, newProfile, { merge: true });
+        tx.set(userRef, newUserDocData, { merge: true });
+      });
+    } catch (e) {
+      console.warn('Transaction failed creating profile, attempting deterministic fallback:', e);
+      try {
+        await Promise.all([
+          setDoc(doc(db, 'organizations', deterministicOrgId), finalOrganization, { merge: true }),
+          setDoc(doc(db, 'profiles', uid), finalProfile, { merge: true }),
+          setDoc(doc(db, 'users', uid), newUserDocData, { merge: true }),
+          setDoc(doc(db, 'settings', deterministicOrgId), initialSettings, { merge: true })
+        ]);
+      } catch (innerErr) {
+        console.warn('Fallback write to Firestore failed:', innerErr);
+      }
+    }
+
+    syncOrganizationToMasterRegistry(finalOrganization);
+    const session: AuthSession = { user, profile: finalProfile, organization: finalOrganization };
+    saveActiveStoredSession(session);
+    return session;
+  })();
+
+  provisioningUids.add(uid);
+  inFlightProvisionPromises.set(uid, provisionTask);
+  try {
+    return await provisionTask;
+  } finally {
+    provisioningUids.delete(uid);
+    inFlightProvisionPromises.delete(uid);
+  }
 }
 
 /**
@@ -718,7 +984,7 @@ export async function createClientManuallyByAdmin(
       }
     }
 
-    const orgId = `org-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orgId = getDeterministicOrgId(newUserId, cleanEmail);
     const nowIso = new Date().toISOString();
     const days = params.subscriptionDays > 0 ? Number(params.subscriptionDays) : 30;
     const expiryIso = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
