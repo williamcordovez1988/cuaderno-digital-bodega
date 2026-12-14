@@ -1,10 +1,100 @@
-import { initializeApp, getApps, cert, App } from 'firebase-admin/app';
+import { initializeApp, getApps, cert, App, ServiceAccount } from 'firebase-admin/app';
 import { getAuth, Auth, DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore, Firestore } from 'firebase-admin/firestore';
 
 let cachedApp: App | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
+
+/**
+ * Safely parses FIREBASE_SERVICE_ACCOUNT_JSON from environment variables.
+ * Supports:
+ * - Standard JSON string with escaped `\n` in `private_key`
+ * - JSON string wrapped in extra quotes
+ * - Raw JSON containing literal unescaped newlines inside string values (common when pasted in Vercel UI)
+ * - Base64-encoded JSON
+ */
+export function parseServiceAccountJson(raw: string): (ServiceAccount & { project_id?: string; private_key?: string; client_email?: string }) | null {
+  if (!raw || typeof raw !== 'string') return null;
+
+  let text = raw.trim();
+  if (!text) return null;
+
+  // Strip surrounding single or double quotes if present
+  if (
+    (text.startsWith("'") && text.endsWith("'")) ||
+    (text.startsWith('"') && text.endsWith('"'))
+  ) {
+    try {
+      const unquoted = JSON.parse(text);
+      if (typeof unquoted === 'string') {
+        text = unquoted.trim();
+      }
+    } catch {
+      text = text.slice(1, -1).trim();
+    }
+  }
+
+  // Decode Base64 if it doesn't look like JSON object
+  if (!text.startsWith('{')) {
+    try {
+      const decoded = Buffer.from(text, 'base64').toString('utf8').trim();
+      if (decoded.startsWith('{')) {
+        text = decoded;
+      }
+    } catch {
+      // continue to JSON parse attempt
+    }
+  }
+
+  const normalizeKey = (obj: any) => {
+    if (obj && typeof obj.private_key === 'string') {
+      obj.private_key = obj.private_key.replace(/\\n/g, '\n');
+    }
+    return obj;
+  };
+
+  try {
+    return normalizeKey(JSON.parse(text));
+  } catch {
+    // Handle literal newlines inside JSON string literals (e.g. private_key pasted raw)
+    try {
+      let inString = false;
+      let escaped = false;
+      let sanitized = '';
+
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (escaped) {
+          sanitized += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\') {
+          sanitized += ch;
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') {
+          inString = !inString;
+          sanitized += ch;
+          continue;
+        }
+        if (inString && (ch === '\n' || ch === '\r')) {
+          if (ch === '\r' && text[i + 1] === '\n') i++;
+          sanitized += '\\n';
+          continue;
+        }
+        sanitized += ch;
+      }
+
+      return normalizeKey(JSON.parse(sanitized));
+    } catch (err) {
+      console.error('Error parsing FIREBASE_SERVICE_ACCOUNT_JSON:', err);
+      return null;
+    }
+  }
+}
 
 export function isAdminSdkConfigured(): boolean {
   return Boolean(
@@ -28,10 +118,14 @@ export function getAdminApp(): App | null {
   try {
     const serviceAccountRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
     if (serviceAccountRaw) {
-      const serviceAccount = JSON.parse(serviceAccountRaw);
+      const serviceAccount = parseServiceAccountJson(serviceAccountRaw);
+      if (!serviceAccount || !serviceAccount.client_email || !serviceAccount.private_key) {
+        console.error('FIREBASE_SERVICE_ACCOUNT_JSON parsed but is missing client_email or private_key.');
+        return null;
+      }
       cachedApp = initializeApp({
         credential: cert(serviceAccount),
-        projectId: serviceAccount.project_id || 'cuaderno-bodega-prod',
+        projectId: serviceAccount.project_id || process.env.FIREBASE_PROJECT_ID || 'cuaderno-bodega-prod',
       });
       return cachedApp;
     }

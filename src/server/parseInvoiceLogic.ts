@@ -148,7 +148,7 @@ Extrae en formato JSON estricto:
       throw new Error(`OpenAI API error ${response.status}: ${errText}`);
     }
 
-    const data = await response.json();
+    const data: any = await response.json();
     const content = data.choices?.[0]?.message?.content;
     if (!content) {
       throw new Error('OpenAI no devolvió texto en su respuesta.');
