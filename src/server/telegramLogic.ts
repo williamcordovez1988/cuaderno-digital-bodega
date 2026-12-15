@@ -135,19 +135,108 @@ async function sendTelegramMessage(chatId: number | string, htmlText: string): P
 // INTENT CLASSIFICATION & PARSERS (STOCK QUERY / INVENTORY ADD / SALE)
 // ---------------------------------------------------------------------------
 
-export type MessageIntent = 'inventory_summary' | 'stock_query' | 'inventory_add' | 'sale';
+export type MessageIntent =
+  | 'delete_ticket'
+  | 'debt_query'
+  | 'inventory_summary'
+  | 'stock_query'
+  | 'inventory_add'
+  | 'sale';
+
+export function extractTicketNumber(rawText: string): number | null {
+  const norm = normalizeStr(rawText);
+  const match = norm.match(
+    /\b(?:elimina|eliminar|borra|borrar|anula|anular|cancela|cancelar|quita|quitar|reversa|reversar|revierte|deshaz|deshacer)\b(?:\s+(?:el|la))?\s+(?:(?:ticket|venta|recibo|factura|fiado|nota)\s*(?:numero|nro|num|no\.?|n°)?\s*#?\s*|#)(\d+)\b/i
+  );
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function cleanCustomerQuery(raw: string): string {
+  return raw
+    .replace(/\b(?:por\s+favor|porfa|hoy|ahora|actual|pendiente|pendientes)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractDebtQueryCustomer(rawText: string): string | null {
+  const normClean = normalizeStr(rawText)
+    .replace(/[¿?!¡.,:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!normClean) return null;
+
+  // Avoid catching explicit sale/inventory actions or ticket deletion
+  if (
+    /\b(vendi|vende|venta|compro|compre|fiao|fiado\s+a|anota|anotale|anotarle|llevo|agregar|cargar|subir|sumar|ingresar|reponer|llegaron|elimina|eliminar|borra|borrar|anula|anular|cancela|cancelar)\b/.test(
+      normClean
+    )
+  ) {
+    return null;
+  }
+
+  // "consulta de x quintero cuanto debe"
+  const mConsulta = normClean.match(
+    /^(?:consulta|consultar|ver|dime|revisar)\s+(?:de\s+)?(.+?)\s+cuanto\s+(?:me\s+|nos\s+|le\s+)?debe$/i
+  );
+  if (mConsulta?.[1]) {
+    return cleanCustomerQuery(mConsulta[1]);
+  }
+
+  // "cuanto debe x quintero" / "que debe mama de mariana"
+  const mDebe = normClean.match(
+    /^(?:(?:dime|consultar?|ver)\s+)?(?:cuanto|que)\s+(?:me\s+|nos\s+|le\s+)?debe(?:\s+(?:el|la))?\s+(.+)$/i
+  );
+  if (mDebe?.[1]) {
+    return cleanCustomerQuery(mDebe[1]);
+  }
+
+  // "deuda de x quintero" / "saldo de pedro" / "facturas pendientes de x quintero"
+  const mDeudaDe = normClean.match(
+    /^(?:(?:cual\s+es|ver|consultar?|dime|revisar?|mostrar?|muestrame|dame|hazme\s+una\s+consulta\s+(?:de|sobre))\s+)?(?:(?:la|el|los|las)\s+)?(?:deuda|saldo|facturas?\s+pendientes?|facturas?|facturacion(?:es)?|cuentas?\s+pendientes?|fiados?|estado\s+de\s+cuenta)\s+(?:de|del|de\s+la|de\s+los|a)\s+(.+)$/i
+  );
+  if (mDeudaDe?.[1]) {
+    return cleanCustomerQuery(mDeudaDe[1]);
+  }
+
+  // "cuanta deuda tiene x" / "que saldo tiene x"
+  const mTiene = normClean.match(
+    /^(?:cuanta|cuanto|que)\s+(?:deuda|saldo|facturas?\s+pendientes?)\s+tiene(?:\s+(?:el|la))?\s+(.+)$/i
+  );
+  if (mTiene?.[1]) {
+    return cleanCustomerQuery(mTiene[1]);
+  }
+
+  // "x quintero cuanto debe"
+  const mSuffix = normClean.match(/^(.+?)\s+cuanto\s+(?:me\s+|nos\s+|le\s+)?debe$/i);
+  if (mSuffix?.[1]) {
+    return cleanCustomerQuery(mSuffix[1]);
+  }
+
+  return null;
+}
 
 export function detectMessageIntent(rawText: string): MessageIntent {
+  if (extractTicketNumber(rawText) !== null) {
+    return 'delete_ticket';
+  }
+
   const norm = normalizeStr(rawText);
   const normClean = norm.replace(/[¿?!¡.,:]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-  // Explicit sale / fiado keywords take priority unless explicitly prefixed with inventario
+  // Explicit inventory add prefix takes priority
   const hasExplicitInventoryPrefix =
     /^(agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer)\s+(al\s+)?inventario\b/i.test(normClean) ||
     /^(llegaron|llego|recibi|entrada\s+de)\b/i.test(normClean);
 
   if (hasExplicitInventoryPrefix) {
     return 'inventory_add';
+  }
+
+  if (extractDebtQueryCustomer(rawText) !== null) {
+    return 'debt_query';
   }
 
   const hasSaleVerb =
@@ -200,6 +289,261 @@ export function detectMessageIntent(rawText: string): MessageIntent {
   }
 
   return 'sale';
+}
+
+function normalizeCustomerName(str: string): string {
+  return normalizeStr(str)
+    .replace(/[¿?!¡.,:;()[\]"'/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const CUSTOMER_STOP_WORDS = new Set(['el', 'la', 'los', 'las', 'de', 'del', 'sr', 'sra', 'don', 'dona']);
+
+function scoreCustomerMatch(query: string, name: string, alias = ''): number {
+  const qFull = normalizeCustomerName(query);
+  if (!qFull) return 0;
+
+  const targets = [normalizeCustomerName(name), normalizeCustomerName(alias)].filter(Boolean);
+  let best = 0;
+
+  const qTokensAll = qFull.split(' ').filter(Boolean);
+  const qTokensMeaningful = qTokensAll.filter((t) => !CUSTOMER_STOP_WORDS.has(t));
+  const qTokens = qTokensMeaningful.length > 0 ? qTokensMeaningful : qTokensAll;
+
+  for (const target of targets) {
+    if (target === qFull) {
+      best = Math.max(best, 100);
+      continue;
+    }
+    const targetNoStop = target
+      .split(' ')
+      .filter((t) => !CUSTOMER_STOP_WORDS.has(t))
+      .join(' ');
+    const qNoStop = qTokens.join(' ');
+    if (qNoStop && targetNoStop === qNoStop) {
+      best = Math.max(best, 95);
+      continue;
+    }
+    if (target.includes(qFull) || qFull.includes(target)) {
+      best = Math.max(best, 80);
+      continue;
+    }
+    if (qNoStop && targetNoStop && (targetNoStop.includes(qNoStop) || qNoStop.includes(targetNoStop))) {
+      best = Math.max(best, 75);
+      continue;
+    }
+
+    const tTokens = target.split(' ').filter((t) => !CUSTOMER_STOP_WORDS.has(t));
+    if (tTokens.length === 0 || qTokens.length === 0) continue;
+
+    let matchedTokens = 0;
+    let strongMatches = 0;
+    for (const qt of qTokens) {
+      if (tTokens.some((tt) => tt === qt)) {
+        matchedTokens += 1;
+        if (qt.length >= 2) strongMatches += 1;
+      } else if (qt.length >= 2 && tTokens.some((tt) => tt.includes(qt) || qt.includes(tt))) {
+        matchedTokens += 0.85;
+        strongMatches += 1;
+      } else if (qt.length === 1 && tTokens.some((tt) => tt.startsWith(qt))) {
+        matchedTokens += 0.6;
+      }
+    }
+
+    const coverage = matchedTokens / qTokens.length;
+    if (matchedTokens > 0 && (coverage >= 0.99 || (strongMatches >= 1 && coverage >= 0.5))) {
+      const score = Math.round(coverage * 50 + strongMatches * 15);
+      best = Math.max(best, score);
+    }
+  }
+
+  return best;
+}
+
+export interface CustomerMatchCandidate {
+  id?: string;
+  name: string;
+  alias?: string;
+  currentDebtUSD: number;
+  hasCustomerDoc: boolean;
+  score: number;
+}
+
+export function findMatchingCustomers(
+  query: string,
+  customers: any[],
+  sales: any[],
+  ledgerEntries: any[]
+): CustomerMatchCandidate[] {
+  const candidates: CustomerMatchCandidate[] = [];
+  const seenNames = new Set<string>();
+
+  for (const c of customers) {
+    const cname = String(c.name || '').trim();
+    if (!cname) continue;
+    const norm = normalizeCustomerName(cname);
+    seenNames.add(norm);
+    const score = scoreCustomerMatch(query, cname, String(c.alias || ''));
+    if (score > 0) {
+      candidates.push({
+        id: c.id,
+        name: cname,
+        alias: c.alias || undefined,
+        currentDebtUSD: Math.max(0, Number(c.currentDebtUSD || 0)),
+        hasCustomerDoc: true,
+        score,
+      });
+    }
+  }
+
+  // Also include customer names referenced only in fiado sales or ledger_entries
+  const orphanMap = new Map<string, { name: string; fiadoUSD: number; abonoUSD: number; ledgerCount: number; salesUSD: number }>();
+
+  for (const s of sales) {
+    if (s.paymentMethod !== 'fiado' && s.status !== 'fiado') continue;
+    const sName = String(s.customerName || '').trim();
+    if (!sName) continue;
+    const norm = normalizeCustomerName(sName);
+    if (seenNames.has(norm)) continue;
+    if (s.customerId && customers.some((c) => c.id === s.customerId)) continue;
+
+    const entry = orphanMap.get(norm) || { name: sName, fiadoUSD: 0, abonoUSD: 0, ledgerCount: 0, salesUSD: 0 };
+    entry.salesUSD += Number(s.totalUSD || 0);
+    orphanMap.set(norm, entry);
+  }
+
+  for (const l of ledgerEntries) {
+    const lName = String(l.customerName || '').trim();
+    if (!lName) continue;
+    const norm = normalizeCustomerName(lName);
+    if (seenNames.has(norm)) continue;
+    if (l.customerId && customers.some((c) => c.id === l.customerId)) continue;
+
+    const entry = orphanMap.get(norm) || { name: lName, fiadoUSD: 0, abonoUSD: 0, ledgerCount: 0, salesUSD: 0 };
+    entry.ledgerCount += 1;
+    if (l.type === 'abono') {
+      entry.abonoUSD += Number(l.amountUSD || 0);
+    } else {
+      entry.fiadoUSD += Number(l.amountUSD || 0);
+    }
+    orphanMap.set(norm, entry);
+  }
+
+  for (const orphan of orphanMap.values()) {
+    const score = scoreCustomerMatch(query, orphan.name);
+    if (score > 0) {
+      const debt =
+        orphan.ledgerCount > 0
+          ? Math.max(0, Number((orphan.fiadoUSD - orphan.abonoUSD).toFixed(2)))
+          : Math.max(0, Number(orphan.salesUSD.toFixed(2)));
+      candidates.push({
+        name: orphan.name,
+        currentDebtUSD: debt,
+        hasCustomerDoc: false,
+        score,
+      });
+    }
+  }
+
+  return candidates.sort((a, b) => b.score - a.score || b.currentDebtUSD - a.currentDebtUSD);
+}
+
+export function formatCustomerDebtMessage(
+  orgName: string,
+  candidate: CustomerMatchCandidate,
+  sales: any[],
+  ledgerEntries: any[],
+  exchangeRate: number
+): string {
+  const targetNames = [normalizeCustomerName(candidate.name), normalizeCustomerName(candidate.alias || '')].filter(
+    Boolean
+  );
+
+  const belongsToCustomer = (doc: any): boolean => {
+    if (candidate.id && doc.customerId && doc.customerId === candidate.id) return true;
+    const docName = normalizeCustomerName(String(doc.customerName || ''));
+    return Boolean(docName && targetNames.includes(docName));
+  };
+
+  const fiadoSales = sales
+    .filter((s) => belongsToCustomer(s) && (s.paymentMethod === 'fiado' || s.status === 'fiado'))
+    .sort((a, b) => Number(b.ticketNumber || 0) - Number(a.ticketNumber || 0));
+
+  const custLedger = ledgerEntries.filter((l) => belongsToCustomer(l));
+  const totalDebtUSD = Number(candidate.currentDebtUSD.toFixed(2));
+  const totalDebtBs = Number((totalDebtUSD * exchangeRate).toFixed(2));
+  const totalDebtBsStr = totalDebtBs.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  if (totalDebtUSD <= 0) {
+    return (
+      `✅ <b>${escapeHtml(candidate.name)}</b> no tiene deuda pendiente en <b>${escapeHtml(orgName)}</b>.\n` +
+      `💰 Saldo actual: <b>$0.00</b> (Al día)`
+    );
+  }
+
+  const lines: string[] = [];
+  const coveredTickets = new Set<number>();
+
+  for (const s of fiadoSales) {
+    const tNum = Number(s.ticketNumber || 0);
+    if (tNum > 0) coveredTickets.add(tNum);
+
+    const itemsSummary = Array.isArray(s.items) && s.items.length > 0
+      ? s.items
+          .map((i: any) => `${i.quantity} ${i.unit || 'und.'} ${i.productName}`)
+          .join(', ')
+      : String(s.notes || 'Consumo fiado');
+    const trimmedItems =
+      itemsSummary.length > 70 ? `${itemsSummary.slice(0, 67)}...` : itemsSummary;
+    const datePart = [s.date, s.time].filter(Boolean).join(' ');
+    const title = tNum > 0 ? `Ticket #${tNum}` : 'Venta fiada';
+    const amt = Number(s.totalUSD || 0);
+    lines.push(
+      `• <b>${escapeHtml(title)}</b>${datePart ? ` (${escapeHtml(datePart)})` : ''}: ${escapeHtml(trimmedItems)} — <b>$${amt.toFixed(2)}</b>`
+    );
+  }
+
+  for (const l of custLedger) {
+    if (l.type === 'abono') continue;
+    const tNum = Number(l.ticketNumber || 0);
+    if (tNum > 0 && coveredTickets.has(tNum)) continue;
+    const datePart = [l.date, l.time].filter(Boolean).join(' ');
+    const title = tNum > 0 ? `Ticket #${tNum}` : 'Cargo registrado';
+    const amt = Number(l.amountUSD || 0);
+    lines.push(
+      `• <b>${escapeHtml(title)}</b>${datePart ? ` (${escapeHtml(datePart)})` : ''}: ${escapeHtml(String(l.details || 'Fiado'))} — <b>$${amt.toFixed(2)}</b>`
+    );
+  }
+
+  const totalAbonos = custLedger
+    .filter((l) => l.type === 'abono')
+    .reduce((sum, l) => sum + Number(l.amountUSD || 0), 0);
+
+  let msg =
+    `💳 <b>Deuda de ${escapeHtml(candidate.name)}</b>\n` +
+    `🏪 Bodega: ${escapeHtml(orgName)}\n` +
+    `💰 Total adeudado: <b>$${totalDebtUSD.toFixed(2)}</b> (Bs. ${totalDebtBsStr})`;
+
+  if (lines.length > 0) {
+    const maxShow = 12;
+    const shownLines = lines.slice(0, maxShow);
+    msg += `\n\n🧾 <b>Facturas / Movimientos asociados:</b>\n${shownLines.join('\n')}`;
+    if (lines.length > maxShow) {
+      msg += `\n<i>...y ${lines.length - maxShow} movimientos más.</i>`;
+    }
+  } else {
+    msg += `\n\nℹ️ Saldo registrado directamente en cuenta del cliente (sin tickets detallados).`;
+  }
+
+  if (totalAbonos > 0) {
+    msg += `\n💵 Abonos previos aplicados: <b>-$${totalAbonos.toFixed(2)}</b>`;
+  }
+
+  return msg;
 }
 
 export function formatInventorySummaryMessage(
@@ -584,22 +928,228 @@ export async function handleTelegramWebhook(
     const orgName = (orgDoc.data()?.nombre_negocio || 'Mi Bodega').toString();
 
     const intent = detectMessageIntent(rawText);
+    const needsProducts = intent !== 'debt_query';
+    const needsFinance =
+      intent === 'sale' || intent === 'delete_ticket' || intent === 'debt_query';
+    const needsLedger = intent === 'delete_ticket' || intent === 'debt_query';
 
-    const [productsSnap, settingsSnap, customersSnap, salesSnap] = await Promise.all([
-      adminDb.collection('products').where('organization_id', '==', orgId).get(),
+    const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
+      needsProducts
+        ? adminDb.collection('products').where('organization_id', '==', orgId).get()
+        : Promise.resolve(null),
       adminDb.collection('settings').doc(orgId).get(),
-      intent === 'sale'
+      needsFinance
         ? adminDb.collection('customers').where('organization_id', '==', orgId).get()
         : Promise.resolve(null),
-      intent === 'sale'
+      needsFinance
         ? adminDb.collection('sales').where('organization_id', '==', orgId).get()
+        : Promise.resolve(null),
+      needsLedger
+        ? adminDb.collection('ledger_entries').where('organization_id', '==', orgId).get()
         : Promise.resolve(null),
     ]);
 
-    const products = productsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    const products = productsSnap ? productsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
     const customers = customersSnap ? customersSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
+    const sales = salesSnap ? salesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
+    const ledgerEntries = ledgerSnap ? ledgerSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
     const settings = settingsSnap.exists ? (settingsSnap.data() as any) : {};
     const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
+
+    // -----------------------------------------------------------------------
+    // 2.2 ELIMINAR / ANULAR TICKET POR NÚMERO ("elimina el ticket #4")
+    // -----------------------------------------------------------------------
+    if (intent === 'delete_ticket') {
+      const ticketNum = extractTicketNumber(rawText);
+      if (!ticketNum) {
+        await sendTelegramMessage(
+          chatId,
+          `⚠️ Indica el número de ticket que deseas eliminar.\nEjemplo: <i>Elimina el ticket #4</i>`
+        );
+        return { status: 200, body: { ok: false, intent: 'delete_ticket', reason: 'missing_ticket_number' } };
+      }
+
+      const matchedSale = sales.find((s) => Number(s.ticketNumber) === ticketNum);
+      if (!matchedSale) {
+        await sendTelegramMessage(
+          chatId,
+          `❌ No se encontró el ticket <b>#${ticketNum}</b> en <b>${escapeHtml(orgName)}</b>.`
+        );
+        return {
+          status: 200,
+          body: { ok: false, intent: 'delete_ticket', ticketNumber: ticketNum, reason: 'not_found' },
+        };
+      }
+
+      const batch = adminDb.batch();
+      const nowIso = new Date().toISOString();
+      const stockWorkingMap = new Map<string, number>();
+      const restoredLines: string[] = [];
+
+      const saleItemsList = Array.isArray(matchedSale.items) ? matchedSale.items : [];
+      for (const item of saleItemsList) {
+        const qty = Math.max(0, Number(item.quantity || 0));
+        if (qty <= 0) continue;
+        const matchedProd = findMatchingProduct(products, String(item.productName || ''), item.productId);
+        if (matchedProd) {
+          const baseStock = stockWorkingMap.has(matchedProd.id)
+            ? stockWorkingMap.get(matchedProd.id)!
+            : Number(matchedProd.currentStock ?? matchedProd.stock ?? 0);
+          const nextStock = Number((baseStock + qty).toFixed(2));
+          stockWorkingMap.set(matchedProd.id, nextStock);
+          restoredLines.push(
+            `• <b>${escapeHtml(matchedProd.name)}</b>: +${qty} ${escapeHtml(matchedProd.unit || item.unit || 'und.')} (Stock: <b>${nextStock}</b>)`
+          );
+        }
+      }
+
+      for (const [prodId, nextStock] of stockWorkingMap.entries()) {
+        batch.update(adminDb.collection('products').doc(prodId), {
+          currentStock: nextStock,
+          stock: nextStock,
+          updatedAt: nowIso,
+        });
+      }
+
+      const isFiadoSale = matchedSale.paymentMethod === 'fiado' || matchedSale.status === 'fiado';
+      const reversedUSD = Number(matchedSale.totalUSD || 0);
+      const reversedBs =
+        Number(matchedSale.totalBs || 0) > 0
+          ? Number(matchedSale.totalBs)
+          : Number((reversedUSD * exchangeRate).toFixed(2));
+
+      const matchedCustomer = customers.find((c) => {
+        if (matchedSale.customerId && c.id === matchedSale.customerId) return true;
+        const sCustNorm = normalizeCustomerName(String(matchedSale.customerName || ''));
+        if (!sCustNorm) return false;
+        return (
+          normalizeCustomerName(String(c.name || '')) === sCustNorm ||
+          (c.alias && normalizeCustomerName(String(c.alias)) === sCustNorm)
+        );
+      });
+
+      const matchingLedgerDocs = ledgerEntries.filter((l) => {
+        if (Number(l.ticketNumber) !== ticketNum) return false;
+        if (matchedSale.customerId && l.customerId) {
+          return l.customerId === matchedSale.customerId;
+        }
+        const sCustNorm = normalizeCustomerName(String(matchedSale.customerName || ''));
+        const lCustNorm = normalizeCustomerName(String(l.customerName || ''));
+        return !sCustNorm || !lCustNorm || sCustNorm === lCustNorm;
+      });
+
+      let fiadoLedgerSumUSD = 0;
+      for (const l of matchingLedgerDocs) {
+        if (l.type !== 'abono') {
+          fiadoLedgerSumUSD += Number(l.amountUSD || 0);
+        }
+        batch.delete(adminDb.collection('ledger_entries').doc(l.id));
+      }
+
+      let customerDebtInfo = '';
+      if (matchedCustomer && (isFiadoSale || fiadoLedgerSumUSD > 0)) {
+        const debtToSubtract = fiadoLedgerSumUSD > 0 ? fiadoLedgerSumUSD : reversedUSD;
+        const prevDebt = Number(matchedCustomer.currentDebtUSD || 0);
+        const newDebt = Math.max(0, Number((prevDebt - debtToSubtract).toFixed(2)));
+        batch.update(adminDb.collection('customers').doc(matchedCustomer.id), {
+          currentDebtUSD: newDebt,
+          ...(newDebt <= 0 ? { status: 'al_dia' } : {}),
+          updatedAt: nowIso,
+        });
+        customerDebtInfo = `\n👤 Saldo de <b>${escapeHtml(matchedCustomer.name)}</b>: $${prevDebt.toFixed(2)} → <b>$${newDebt.toFixed(2)}</b>`;
+      }
+
+      batch.delete(adminDb.collection('sales').doc(matchedSale.id));
+      await batch.commit();
+
+      const reversedBsStr = reversedBs.toLocaleString('es-VE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
+      let confirmHtml =
+        `🗑️ <b>Ticket #${ticketNum} eliminado en ${escapeHtml(orgName)}</b>\n` +
+        `💰 Monto revertido: <b>$${reversedUSD.toFixed(2)}</b> (Bs. ${reversedBsStr})`;
+
+      if (restoredLines.length > 0) {
+        confirmHtml += `\n\n📦 <b>Inventario devuelto:</b>\n${restoredLines.join('\n')}`;
+      }
+      if (customerDebtInfo) {
+        confirmHtml += customerDebtInfo;
+      }
+      confirmHtml += `\n👤 Anulado por: ${escapeHtml(senderLabel)}`;
+
+      await sendTelegramMessage(chatId, confirmHtml);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          intent: 'delete_ticket',
+          orgId,
+          ticketNumber: ticketNum,
+          deletedSaleId: matchedSale.id,
+          reversedUSD,
+          restoredProductsCount: stockWorkingMap.size,
+        },
+      };
+    }
+
+    // -----------------------------------------------------------------------
+    // 2.3 CONSULTA DE DEUDA Y FACTURACIONES POR CLIENTE ("cuánto debe...")
+    // -----------------------------------------------------------------------
+    if (intent === 'debt_query') {
+      const customerQuery = extractDebtQueryCustomer(rawText) || rawText;
+      const matches = findMatchingCustomers(customerQuery, customers, sales, ledgerEntries);
+
+      if (matches.length === 0) {
+        const debtors = customers
+          .filter((c) => Number(c.currentDebtUSD || 0) > 0)
+          .sort((a, b) => Number(b.currentDebtUSD || 0) - Number(a.currentDebtUSD || 0))
+          .slice(0, 5);
+
+        let notFoundMsg = `🔍 No encontré ningún cliente llamado <i>"${escapeHtml(customerQuery)}"</i> en <b>${escapeHtml(orgName)}</b>.`;
+        if (debtors.length > 0) {
+          const suggestions = debtors
+            .map((d) => `• <b>${escapeHtml(d.name)}</b> — $${Number(d.currentDebtUSD || 0).toFixed(2)}`)
+            .join('\n');
+          notFoundMsg += `\n\nClientes con saldo pendiente:\n${suggestions}`;
+        }
+        await sendTelegramMessage(chatId, notFoundMsg);
+        return { status: 200, body: { ok: true, intent: 'debt_query', matches: 0 } };
+      }
+
+      const top = matches[0];
+      const second = matches[1];
+      const isAmbiguous = Boolean(second && top.score < 95 && top.score - second.score < 15);
+
+      if (isAmbiguous) {
+        const listLines = matches.slice(0, 5).map((m) => {
+          const usd = Number(m.currentDebtUSD || 0);
+          const bsStr = Number((usd * exchangeRate).toFixed(2)).toLocaleString('es-VE', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          });
+          return `• <b>${escapeHtml(m.name)}</b>: <b>$${usd.toFixed(2)}</b> (Bs. ${bsStr})`;
+        });
+        await sendTelegramMessage(
+          chatId,
+          `👥 Encontré varios clientes parecidos a <i>"${escapeHtml(customerQuery)}"</i> en <b>${escapeHtml(orgName)}</b>:\n${listLines.join('\n')}\n\nEscribe el nombre más específico para ver el detalle de facturas.`
+        );
+        return { status: 200, body: { ok: true, intent: 'debt_query', matches: matches.length, ambiguous: true } };
+      }
+
+      const debtHtml = formatCustomerDebtMessage(orgName, top, sales, ledgerEntries, exchangeRate);
+      await sendTelegramMessage(chatId, debtHtml);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          intent: 'debt_query',
+          customerName: top.name,
+          currentDebtUSD: top.currentDebtUSD,
+        },
+      };
+    }
 
     // -----------------------------------------------------------------------
     // 2.5 CONSULTA GENERAL DE INVENTARIO ("ver inventario", "qué productos tengo")
@@ -814,7 +1364,7 @@ export async function handleTelegramWebhook(
     if (parsedItems.length === 0) {
       await sendTelegramMessage(
         chatId,
-        `🤔 No pude identificar productos del inventario en: <i>"${escapeHtml(rawText)}"</i>.\n\nPrueba escribiendo así:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>Ver inventario</i>\n• <i>¿Cuánto queda de harina pan?</i>`
+        `🤔 No pude identificar productos del inventario en: <i>"${escapeHtml(rawText)}"</i>.\n\nPrueba escribiendo así:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>Ver inventario</i>\n• <i>¿Cuánto queda de harina pan?</i>\n• <i>¿Cuánto debe Pedro?</i>\n• <i>Anula el ticket #4</i>`
       );
       return { status: 200, body: { ok: false, reason: 'no_items_detected' } };
     }
