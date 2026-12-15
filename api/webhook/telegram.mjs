@@ -217617,6 +217617,97 @@ async function sendTelegramMessage(chatId, htmlText) {
     console.error("[Telegram] Error enviando mensaje:", err);
   }
 }
+function hasWholesaleMessageHint(rawText) {
+  const normClean = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
+  return /\b(precio\s+(?:al\s+|de\s+)?mayor(?:ista)?|al\s+mayor|tarifa\s+(?:de\s+)?(?:revendedor|mayorista)|como\s+revendedor|para\s+revendedor)\b/i.test(
+    normClean
+  );
+}
+function parsePriceTokenToUSD(token, exchangeRate) {
+  const cleaned = normalizeStr2(token);
+  const numMatch = cleaned.match(/(\d+(?:[.,]\d+)?)/);
+  if (!numMatch) return void 0;
+  const rawAmount = Number(numMatch[1].replace(",", "."));
+  if (!(rawAmount > 0)) return void 0;
+  const isBs = /\b(bs|bolivar|bolivares)\b/i.test(cleaned);
+  return isBs ? Number((rawAmount / exchangeRate).toFixed(2)) : Number(rawAmount.toFixed(2));
+}
+function extractManualPriceUSD(rawText, exchangeRate) {
+  const norm = normalizeStr2(rawText);
+  const match2 = norm.match(
+    /(?:\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivar|bolivares))\b|\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*\$/i
+  );
+  if (!match2) return void 0;
+  return parsePriceTokenToUSD(match2[0], exchangeRate);
+}
+function parseCustomerTierCommand(rawText) {
+  const normClean = normalizeStr2(rawText).replace(/[¿?!¡,:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normClean) return null;
+  if (/\b(vendi|vende|venta|compro|compre|fiado|fiao|anota|anotale)\b/.test(normClean)) {
+    return null;
+  }
+  const mWholesale1 = normClean.match(
+    /^(?:marcar|poner|establecer|configurar|asignar)\s+(?:a\s+|al\s+cliente\s+)?(.+?)\s+(?:como|en(?:\s+tarifa)?)\s+(?:revendedor(?:a)?|mayorista|precio\s+(?:al\s+)?mayor)$/i
+  );
+  if (mWholesale1?.[1]) {
+    return { customerName: mWholesale1[1].trim(), tier: "wholesale" };
+  }
+  const mWholesale2 = normClean.match(
+    /^(?:hacer|volver|convertir(?:\s+en)?)\s+(?:revendedor(?:a)?|mayorista)\s+(?:a\s+)?(.+)$/i
+  );
+  if (mWholesale2?.[1]) {
+    return { customerName: mWholesale2[1].trim(), tier: "wholesale" };
+  }
+  const mWholesale3 = normClean.match(
+    /^(?:activar|dar)\s+(?:tarifa|precio)\s+(?:de\s+)?(?:revendedor(?:a)?|mayorista|al\s+mayor)\s+(?:a|para)\s+(.+)$/i
+  );
+  if (mWholesale3?.[1]) {
+    return { customerName: mWholesale3[1].trim(), tier: "wholesale" };
+  }
+  const mRetail1 = normClean.match(
+    /^(?:quitar|remover|eliminar|sacar|desactivar)\s+(?:el\s+|la\s+)?(?:tarifa\s+(?:de\s+)?|precio\s+(?:de\s+)?)?(?:revendedor(?:a)?|mayorista|al\s+mayor)\s+(?:a|de|para)\s+(.+)$/i
+  );
+  if (mRetail1?.[1]) {
+    return { customerName: mRetail1[1].trim(), tier: "retail" };
+  }
+  const mRetail2 = normClean.match(
+    /^(?:desmarcar|quitar)\s+(?:a\s+)?(.+?)\s+(?:como|de)\s+(?:revendedor(?:a)?|mayorista)$/i
+  );
+  if (mRetail2?.[1]) {
+    return { customerName: mRetail2[1].trim(), tier: "retail" };
+  }
+  const mRetail3 = normClean.match(
+    /^(?:pasar|cambiar|marcar|poner)\s+(?:a\s+)?(.+?)\s+(?:a|como)\s+(?:cliente\s+)?(?:detal|minorista|normal|estandar)$/i
+  );
+  if (mRetail3?.[1]) {
+    return { customerName: mRetail3[1].trim(), tier: "retail" };
+  }
+  return null;
+}
+function parseSetWholesalePriceCommand(rawText, exchangeRate) {
+  const norm = normalizeStr2(rawText).replace(/[¿?!¡:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!norm) return null;
+  if (/^(?:agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer|llegaron|llego|recibi|entrada|vendi|vende|venta|fiado|fiao)\b/.test(
+    norm
+  )) {
+    return null;
+  }
+  const m1 = norm.match(
+    /^(?:(?:poner|fijar|asignar|actualizar|cambiar|establecer|configurar)\s+)?(?:el\s+)?precio\s+(?:al\s+|de\s+)?(?:mayor|mayorista|revendedor)\s+(?:de|del|de\s+la|de\s+los|a|para)\s+(.+?)\s+(?:(?:a|en|es|=)\s+)?(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivares)?)$/i
+  );
+  const m2 = norm.match(
+    /^(?:mayor|mayorista)\s+(?:de|del|de\s+la|de\s+los)\s+(.+?)\s+(?:(?:a|en|es|=)\s+)?(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivares)?)$/i
+  );
+  const m3 = norm.match(
+    /^(?:(?:poner|fijar|asignar|actualizar|cambiar)\s+)?(?:el\s+)?precio\s+(?:al\s+)?(?:mayor|mayorista|revendedor)\s+(.+?)\s+(\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivares))$/i
+  );
+  const matched = m1 || m2 || m3;
+  if (!matched) return null;
+  const productName = matched[1].replace(/^(?:el|la|los|las)\s+/i, "").trim();
+  const wholesalePriceUSD = parsePriceTokenToUSD(matched[2], exchangeRate);
+  if (!productName || !(wholesalePriceUSD && wholesalePriceUSD > 0)) return null;
+  return { productName, wholesalePriceUSD };
+}
 function extractTicketNumber(rawText) {
   const norm = normalizeStr2(rawText);
   const match2 = norm.match(
@@ -217676,6 +217767,12 @@ function detectMessageIntent(rawText) {
   const hasExplicitInventoryPrefix = /^(agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer)\s+(al\s+)?inventario\b/i.test(normClean) || /^(llegaron|llego|recibi|entrada\s+de)\b/i.test(normClean);
   if (hasExplicitInventoryPrefix) {
     return "inventory_add";
+  }
+  if (parseCustomerTierCommand(rawText) !== null) {
+    return "set_customer_tier";
+  }
+  if (parseSetWholesalePriceCommand(rawText, 877.9) !== null) {
+    return "set_wholesale_price";
   }
   if (extractDebtQueryCustomer(rawText) !== null) {
     return "debt_query";
@@ -217930,7 +218027,8 @@ Puedes cargar productos escribiendo:
       maximumFractionDigits: 2
     });
     const statusBadge = stockVal <= 0 ? " \u274C <i>Agotado</i>" : stockVal <= 3 ? " \u26A0\uFE0F <i>Bajo</i>" : "";
-    return `\u2022 <b>${escapeHtml(String(p.name || "Producto"))}</b>: ${stockVal} uds \u2014 $${priceUSD.toFixed(2)} (Bs. ${priceBsStr})${statusBadge}`;
+    const wholesaleTag = typeof p.wholesalePrice === "number" && p.wholesalePrice > 0 ? ` | Mayor: $${Number(p.wholesalePrice).toFixed(2)}` : "";
+    return `\u2022 <b>${escapeHtml(String(p.name || "Producto"))}</b>: ${stockVal} uds \u2014 $${priceUSD.toFixed(2)} (Bs. ${priceBsStr})${wholesaleTag}${statusBadge}`;
   });
   let message2 = `\u{1F4E6} <b>Inventario actual \u2014 ${escapeHtml(orgName)}</b>
 ${lines.join("\n")}`;
@@ -217957,7 +218055,26 @@ function parseInventoryAddLocally(rawText, exchangeRate) {
   const segments = cleaned.split(/\s*(?:,|\n|\sy\s)\s*/i).map((s2) => s2.trim()).filter(Boolean);
   const items = [];
   for (const seg of segments) {
-    const match2 = seg.match(
+    const onlyWholesale = seg.match(
+      /^(?:(?:precio|pvp)\s+(?:al\s+)?)?(?:al\s+)?mayor(?:ista)?\s*(?:a|en|por|:|=)?\s*(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?)$/i
+    );
+    if (onlyWholesale && items.length > 0) {
+      const wp = parsePriceTokenToUSD(onlyWholesale[1], exchangeRate);
+      if (wp && wp > 0) {
+        items[items.length - 1].wholesalePrice = wp;
+      }
+      continue;
+    }
+    let mainSeg = seg;
+    let wholesalePrice;
+    const inlineWholesale = seg.match(
+      /\s+(?:(?:precio|pvp)\s+(?:al\s+)?)?(?:al\s+)?mayor(?:ista)?\s*(?:a|en|por|:|=)?\s*(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?)$/i
+    );
+    if (inlineWholesale) {
+      wholesalePrice = parsePriceTokenToUSD(inlineWholesale[1], exchangeRate);
+      mainSeg = seg.slice(0, inlineWholesale.index).trim();
+    }
+    const match2 = mainSeg.match(
       /^(\d+(?:[.,]\d+)?)\s+(?:de\s+)?(.+?)(?:\s+(?:a|en|por|precio)\s+(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?))?$/i
     );
     if (!match2) continue;
@@ -217965,22 +218082,13 @@ function parseInventoryAddLocally(rawText, exchangeRate) {
     if (!(qty > 0)) continue;
     let name = match2[2].trim();
     const pricePart = match2[3]?.trim();
-    let priceUSD;
-    if (pricePart) {
-      const numMatch = pricePart.match(/(\d+(?:[.,]\d+)?)/);
-      if (numMatch) {
-        const rawAmount = Number(numMatch[1].replace(",", "."));
-        if (rawAmount > 0) {
-          const isBs = /\b(bs|bolivar|bolivares|bolívares)\b/i.test(pricePart);
-          priceUSD = isBs ? Number((rawAmount / exchangeRate).toFixed(2)) : Number(rawAmount.toFixed(2));
-        }
-      }
-    }
+    const priceUSD = pricePart ? parsePriceTokenToUSD(pricePart, exchangeRate) : void 0;
     name = name.charAt(0).toUpperCase() + name.slice(1);
     items.push({
       productName: name,
       quantity: qty,
-      ...priceUSD !== void 0 ? { priceUSD } : {}
+      ...priceUSD !== void 0 ? { priceUSD } : {},
+      ...wholesalePrice !== void 0 ? { wholesalePrice } : {}
     });
   }
   return items;
@@ -218011,7 +218119,8 @@ Extrae cada producto con:
 - productId: ID del cat\xE1logo si coincide claramente con un producto existente (o vac\xEDo si es producto nuevo).
 - productName: Nombre limpio y en singular/comercial del producto (ej. "Harina PAN", "Refresco", "Aceite").
 - quantity: Cantidad num\xE9rica positiva a sumar al stock.
-- priceUSD: Precio de venta unitario en USD ($). Si el usuario lo dio en Bol\xEDvares (Bs), div\xEDdelo entre ${exchangeRate} y redond\xE9alo a 2 decimales. Si no indic\xF3 precio, devuelve 0.
+- priceUSD: Precio de venta detal unitario en USD ($). Si el usuario lo dio en Bol\xEDvares (Bs), div\xEDdelo entre ${exchangeRate} y redond\xE9alo a 2 decimales. Si no indic\xF3 precio, devuelve 0.
+- wholesalePrice: Precio al mayor / revendedor unitario en USD ($) si el usuario lo indic\xF3 (ej. "mayor $1.10"); de lo contrario devuelve 0.
 - unit: Unidad (ej. "und.", "paq.", "bot.", "Kg").
 
 Cat\xE1logo existente:
@@ -218035,6 +218144,7 @@ ${catalogSummary || "(Cat\xE1logo vac\xEDo)"}
                   productName: { type: Type.STRING },
                   quantity: { type: Type.NUMBER },
                   priceUSD: { type: Type.NUMBER },
+                  wholesalePrice: { type: Type.NUMBER },
                   unit: { type: Type.STRING }
                 },
                 required: ["productName", "quantity"]
@@ -218053,6 +218163,7 @@ ${catalogSummary || "(Cat\xE1logo vac\xEDo)"}
           productName: String(it.productName || "").trim(),
           quantity: Math.max(0.01, Number(it.quantity || 1)),
           ...typeof it.priceUSD === "number" && it.priceUSD > 0 ? { priceUSD: Number(it.priceUSD.toFixed(2)) } : {},
+          ...typeof it.wholesalePrice === "number" && it.wholesalePrice > 0 ? { wholesalePrice: Number(it.wholesalePrice.toFixed(2)) } : {},
           unit: it.unit || void 0
         }));
       }
@@ -218183,14 +218294,15 @@ Escribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ej
     const orgId = orgDoc.id;
     const orgName = (orgDoc.data()?.nombre_negocio || "Mi Bodega").toString();
     const intent = detectMessageIntent(rawText);
-    const needsProducts = intent !== "debt_query";
-    const needsFinance = intent === "sale" || intent === "delete_ticket" || intent === "debt_query";
+    const needsProducts = intent !== "debt_query" && intent !== "set_customer_tier";
+    const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "set_customer_tier";
+    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query";
     const needsLedger = intent === "delete_ticket" || intent === "debt_query";
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
       needsProducts ? adminDb.collection("products").where("organization_id", "==", orgId).get() : Promise.resolve(null),
       adminDb.collection("settings").doc(orgId).get(),
-      needsFinance ? adminDb.collection("customers").where("organization_id", "==", orgId).get() : Promise.resolve(null),
-      needsFinance ? adminDb.collection("sales").where("organization_id", "==", orgId).get() : Promise.resolve(null),
+      needsCustomers ? adminDb.collection("customers").where("organization_id", "==", orgId).get() : Promise.resolve(null),
+      needsSales ? adminDb.collection("sales").where("organization_id", "==", orgId).get() : Promise.resolve(null),
       needsLedger ? adminDb.collection("ledger_entries").where("organization_id", "==", orgId).get() : Promise.resolve(null)
     ]);
     const products = productsSnap ? productsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
@@ -218365,6 +218477,88 @@ Escribe el nombre m\xE1s espec\xEDfico para ver el detalle de facturas.`
         }
       };
     }
+    if (intent === "set_customer_tier") {
+      const cmd = parseCustomerTierCommand(rawText);
+      if (!cmd) {
+        await sendTelegramMessage(
+          chatId,
+          `\u26A0\uFE0F Indica el cliente a actualizar.
+Ejemplo: <i>Marcar a Mam\xE1 de Mariana como revendedor</i>`
+        );
+        return { status: 200, body: { ok: false, intent: "set_customer_tier", reason: "invalid_command" } };
+      }
+      const matches = findMatchingCustomers(cmd.customerName, customers, [], []);
+      if (matches.length === 0 || !matches[0].id) {
+        await sendTelegramMessage(
+          chatId,
+          `\u{1F50D} No encontr\xE9 al cliente <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>.`
+        );
+        return { status: 200, body: { ok: false, intent: "set_customer_tier", matches: 0 } };
+      }
+      if (matches.length > 1 && matches[0].score < 95 && matches[0].score - matches[1].score < 15) {
+        const listLines = matches.slice(0, 5).map((m2) => `\u2022 <b>${escapeHtml(m2.name)}</b>`).join("\n");
+        await sendTelegramMessage(
+          chatId,
+          `\u{1F465} Encontr\xE9 varios clientes parecidos a <i>"${escapeHtml(cmd.customerName)}"</i>:
+${listLines}
+
+Indica el nombre completo para actualizar su tarifa.`
+        );
+        return { status: 200, body: { ok: true, intent: "set_customer_tier", ambiguous: true } };
+      }
+      const targetCust = matches[0];
+      await adminDb.collection("customers").doc(targetCust.id).update({
+        priceTier: cmd.tier,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      const responseHtml = cmd.tier === "wholesale" ? `\u{1F3F7}\uFE0F <b>${escapeHtml(targetCust.name)}</b> qued\xF3 marcado como <b>Revendedor / Mayorista</b> en <b>${escapeHtml(orgName)}</b>.
+Las pr\xF3ximas ventas o fiados aplicar\xE1n autom\xE1ticamente el precio al mayor cuando el producto lo tenga configurado.` : `\u2705 <b>${escapeHtml(targetCust.name)}</b> volvi\xF3 a tarifa <b>Detal (Normal)</b> en <b>${escapeHtml(orgName)}</b>.`;
+      await sendTelegramMessage(chatId, responseHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: "set_customer_tier", customerId: targetCust.id, priceTier: cmd.tier }
+      };
+    }
+    if (intent === "set_wholesale_price") {
+      const cmd = parseSetWholesalePriceCommand(rawText, exchangeRate);
+      if (!cmd) {
+        await sendTelegramMessage(
+          chatId,
+          `\u26A0\uFE0F Indica el producto y el precio al mayor.
+Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
+        );
+        return { status: 200, body: { ok: false, intent: "set_wholesale_price", reason: "invalid_command" } };
+      }
+      const matchedProd = findMatchingProduct(products, cmd.productName);
+      if (!matchedProd) {
+        await sendTelegramMessage(
+          chatId,
+          `\u{1F50D} No encontr\xE9 el producto <i>"${escapeHtml(cmd.productName)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`
+        );
+        return { status: 200, body: { ok: false, intent: "set_wholesale_price", matches: 0 } };
+      }
+      const wholesaleUSD = Number(cmd.wholesalePriceUSD.toFixed(2));
+      await adminDb.collection("products").doc(matchedProd.id).update({
+        wholesalePrice: wholesaleUSD,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      const retailUSD = Number(matchedProd.priceUSD ?? matchedProd.price ?? 0);
+      const wholesaleBsStr = Number((wholesaleUSD * exchangeRate).toFixed(2)).toLocaleString("es-VE", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      await sendTelegramMessage(
+        chatId,
+        `\u{1F3F7}\uFE0F <b>Precio al mayor actualizado en ${escapeHtml(orgName)}</b>
+\u2022 Producto: <b>${escapeHtml(matchedProd.name)}</b>
+\u2022 Precio detal: $${retailUSD.toFixed(2)}
+\u2022 Precio mayor / revendedor: <b>$${wholesaleUSD.toFixed(2)}</b> (Bs. ${wholesaleBsStr})`
+      );
+      return {
+        status: 200,
+        body: { ok: true, intent: "set_wholesale_price", productId: matchedProd.id, wholesalePrice: wholesaleUSD }
+      };
+    }
     if (intent === "inventory_summary") {
       const summaryHtml = formatInventorySummaryMessage(orgName, products, exchangeRate);
       await sendTelegramMessage(chatId, summaryHtml);
@@ -218397,7 +218591,8 @@ Escribe el nombre m\xE1s espec\xEDfico para ver el detalle de facturas.`
           maximumFractionDigits: 2
         });
         const unit = p.unit || "und.";
-        return `\u2022 <b>${escapeHtml(p.name)}</b>: <b>${stockVal}</b> ${escapeHtml(unit)} \u2014 <b>$${priceUSD.toFixed(2)}</b> (Bs. ${priceBsStr})`;
+        const wholesaleTag = typeof p.wholesalePrice === "number" && p.wholesalePrice > 0 ? ` | Mayor: <b>$${Number(p.wholesalePrice).toFixed(2)}</b>` : "";
+        return `\u2022 <b>${escapeHtml(p.name)}</b>: <b>${stockVal}</b> ${escapeHtml(unit)} \u2014 <b>$${priceUSD.toFixed(2)}</b> (Bs. ${priceBsStr})${wholesaleTag}`;
       });
       await sendTelegramMessage(
         chatId,
@@ -218429,21 +218624,26 @@ Ejemplo:
           const prevStock = Number(matched.currentStock ?? matched.stock ?? 0);
           const newStock = Number((prevStock + qty).toFixed(2));
           const finalPriceUSD = typeof item.priceUSD === "number" && item.priceUSD > 0 ? Number(item.priceUSD.toFixed(2)) : Number(matched.priceUSD ?? matched.price ?? 0);
+          const finalWholesaleUSD = typeof item.wholesalePrice === "number" && item.wholesalePrice > 0 ? Number(item.wholesalePrice.toFixed(2)) : void 0;
           batch2.update(adminDb.collection("products").doc(matched.id), {
             currentStock: newStock,
             stock: newStock,
             priceUSD: finalPriceUSD,
             price: finalPriceUSD,
+            ...finalWholesaleUSD !== void 0 ? { wholesalePrice: finalWholesaleUSD } : {},
             updatedAt: nowIso2
           });
           const unit = matched.unit || item.unit || "uds";
+          const effectiveWholesale = finalWholesaleUSD ?? (typeof matched.wholesalePrice === "number" && matched.wholesalePrice > 0 ? Number(matched.wholesalePrice) : void 0);
+          const wholesaleNote = effectiveWholesale !== void 0 ? ` \u2014 Mayor: <b>$${effectiveWholesale.toFixed(2)}</b>` : "";
           summaryLines.push(
-            `\u2022 <b>${escapeHtml(matched.name)}</b>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${newStock}</b>) \u2014 Precio: <b>$${finalPriceUSD.toFixed(2)}</b>`
+            `\u2022 <b>${escapeHtml(matched.name)}</b>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${newStock}</b>) \u2014 Precio: <b>$${finalPriceUSD.toFixed(2)}</b>${wholesaleNote}`
           );
         } else {
           const newId = `prod-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
           const cleanName = item.productName.trim();
           const finalPriceUSD = typeof item.priceUSD === "number" && item.priceUSD > 0 ? Number(item.priceUSD.toFixed(2)) : 0;
+          const finalWholesaleUSD = typeof item.wholesalePrice === "number" && item.wholesalePrice > 0 ? Number(item.wholesalePrice.toFixed(2)) : void 0;
           const costUSD = finalPriceUSD > 0 ? Number((finalPriceUSD / 1.3).toFixed(2)) : 0;
           const prefix = normalizeStr2(cleanName).replace(/[^a-z0-9]/g, "").slice(0, 3).toUpperCase() || "PRD";
           const code = `${prefix}-${String(Date.now()).slice(-3)}`;
@@ -218458,6 +218658,7 @@ Ejemplo:
             costUSD,
             priceUSD: finalPriceUSD,
             price: finalPriceUSD,
+            ...finalWholesaleUSD !== void 0 ? { wholesalePrice: finalWholesaleUSD } : {},
             marginPercent: 30,
             currentStock: qty,
             stock: qty,
@@ -218468,8 +218669,9 @@ Ejemplo:
             createdAt: nowIso2,
             updatedAt: nowIso2
           });
+          const wholesaleNote = finalWholesaleUSD !== void 0 ? ` \u2014 Mayor: <b>$${finalWholesaleUSD.toFixed(2)}</b>` : "";
           summaryLines.push(
-            `\u2022 <b>${escapeHtml(cleanName)}</b> <i>(Nuevo)</i>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${qty}</b>) \u2014 Precio: <b>$${finalPriceUSD.toFixed(2)}</b>`
+            `\u2022 <b>${escapeHtml(cleanName)}</b> <i>(Nuevo)</i>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${qty}</b>) \u2014 Precio: <b>$${finalPriceUSD.toFixed(2)}</b>${wholesaleNote}`
           );
         }
       }
@@ -218544,17 +218746,45 @@ Prueba escribiendo as\xED:
       );
       return { status: 200, body: { ok: false, reason: "no_items_detected" } };
     }
+    const paymentMethod = isCreditOrDebt ? "fiado" : paymentMethodHint || "efectivo_usd";
+    const isFiado = paymentMethod === "fiado" || isCreditOrDebt;
+    const customerNameRaw = (detectedCustomerName || (isFiado ? "Cliente Fiado" : "Consumidor Final")).trim();
+    const matchedRegisteredCustomer = (detectedCustomerId ? customers.find((c) => c.id === detectedCustomerId) : void 0) || (detectedCustomerName ? customers.find(
+      (c) => normalizeCustomerName(String(c.name || "")) === normalizeCustomerName(detectedCustomerName) || c.alias && normalizeCustomerName(String(c.alias)) === normalizeCustomerName(detectedCustomerName)
+    ) || (() => {
+      const fuzzy = findMatchingCustomers(detectedCustomerName, customers, [], []);
+      return fuzzy.length > 0 && fuzzy[0].id ? customers.find((c) => c.id === fuzzy[0].id) : void 0;
+    })() : void 0);
+    const customerName = matchedRegisteredCustomer?.name || customerNameRaw;
+    const customerIsWholesale = matchedRegisteredCustomer?.priceTier === "wholesale";
+    const messageRequestsWholesale = hasWholesaleMessageHint(rawText);
+    const applyWholesaleTier = customerIsWholesale || messageRequestsWholesale;
     const batch = adminDb.batch();
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const saleItems = [];
     let totalUSD = 0;
     let totalBs = 0;
+    let wholesaleApplied = false;
     for (const item of parsedItems) {
       const matched = findMatchingProduct(products, item.productName, item.productId);
       const qty = Math.max(0.01, Number(item.quantity || 1));
-      const pricingType = matched?.pricingType || "usd_anchored";
-      const fixedPriceBs = Number(matched?.fixedPriceBs || 0);
-      const unitPriceUSD = matched ? Number(matched.priceUSD ?? matched.price ?? 0) : Number(item.priceUSD || 0);
+      const manualPriceSource = item.rawMention || (parsedItems.length === 1 ? rawText : "");
+      const manualPriceUSD = extractManualPriceUSD(manualPriceSource, exchangeRate);
+      let pricingType = matched?.pricingType || "usd_anchored";
+      let fixedPriceBs = Number(matched?.fixedPriceBs || 0);
+      let unitPriceUSD = 0;
+      if (manualPriceUSD !== void 0 && manualPriceUSD > 0) {
+        pricingType = "usd_anchored";
+        fixedPriceBs = 0;
+        unitPriceUSD = manualPriceUSD;
+      } else if (applyWholesaleTier && matched && typeof matched.wholesalePrice === "number" && matched.wholesalePrice > 0) {
+        pricingType = "usd_anchored";
+        fixedPriceBs = 0;
+        unitPriceUSD = Number(matched.wholesalePrice);
+        wholesaleApplied = true;
+      } else {
+        unitPriceUSD = matched ? Number(matched.priceUSD ?? matched.price ?? 0) : Number(item.priceUSD || 0);
+      }
       const subtotalBs = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((fixedPriceBs * qty).toFixed(2)) : Number((unitPriceUSD * qty * exchangeRate).toFixed(2));
       const subtotalUSD = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((subtotalBs / exchangeRate).toFixed(2)) : Number((unitPriceUSD * qty).toFixed(2));
       totalUSD += subtotalUSD;
@@ -218583,9 +218813,6 @@ Prueba escribiendo as\xED:
     }
     totalUSD = Number(totalUSD.toFixed(2));
     totalBs = Number(totalBs.toFixed(2));
-    const paymentMethod = isCreditOrDebt ? "fiado" : paymentMethodHint || "efectivo_usd";
-    const isFiado = paymentMethod === "fiado" || isCreditOrDebt;
-    const customerName = (detectedCustomerName || (isFiado ? "Cliente Fiado" : "Consumidor Final")).trim();
     let maxTicket = 0;
     salesSnap?.docs.forEach((s2) => {
       const t2 = Number(s2.data()?.ticketNumber || 0);
@@ -218595,12 +218822,10 @@ Prueba escribiendo as\xED:
     const saleId = `sale-${Date.now()}`;
     const nowDate = /* @__PURE__ */ new Date();
     const timeStr = nowDate.toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit" });
-    let customerId = detectedCustomerId;
+    let customerId = matchedRegisteredCustomer?.id || detectedCustomerId;
     let newDebtUSD = 0;
     if (isFiado) {
-      const existingCustomer = customers.find(
-        (c) => customerId && c.id === customerId || normalizeStr2(c.name) === normalizeStr2(customerName) || c.alias && normalizeStr2(c.alias) === normalizeStr2(customerName)
-      );
+      const existingCustomer = matchedRegisteredCustomer;
       if (!existingCustomer) {
         customerId = `cust-${Date.now()}`;
         newDebtUSD = totalUSD;
@@ -218614,6 +218839,7 @@ Prueba escribiendo as\xED:
           currentDebtUSD: newDebtUSD,
           lastPurchaseDate: "Hoy",
           status: "al_dia",
+          priceTier: "retail",
           updatedAt: nowIso
         });
       } else {
@@ -218675,6 +218901,10 @@ Prueba escribiendo as\xED:
     let receipt = `\u2705 <b>${isFiado ? "Fiado registrado" : "Venta registrada"} en ${escapeHtml(orgName)}</b>
 ${itemsLines}
 \u{1F4B0} Total: <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsFormatted})`;
+    if (wholesaleApplied) {
+      receipt += `
+\u{1F3F7}\uFE0F <i>Tarifa Revendedor aplicada</i>`;
+    }
     if (isFiado) {
       receipt += `
 \u{1F464} Cliente: <b>${escapeHtml(customerName)}</b> (Saldo: $${newDebtUSD.toFixed(2)})`;

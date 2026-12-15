@@ -13,6 +13,7 @@ interface EditarClienteModalProps {
       phone: string;
       address: string;
       creditLimitUSD?: number;
+      priceTier?: 'retail' | 'wholesale';
     }
   ) => Promise<void>;
   onShowToast: (msg: string, icon?: string) => void;
@@ -30,6 +31,7 @@ export const EditarClienteModal: React.FC<EditarClienteModalProps> = ({
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [creditLimitUSD, setCreditLimitUSD] = useState<number>(50.0);
+  const [priceTier, setPriceTier] = useState<'retail' | 'wholesale'>('retail');
   const [isSaving, setIsSaving] = useState(false);
 
   // Sync form values whenever customer changes
@@ -40,6 +42,7 @@ export const EditarClienteModal: React.FC<EditarClienteModalProps> = ({
       setPhone(customer.phone || '');
       setAddress(customer.address || '');
       setCreditLimitUSD(customer.creditLimitUSD || 50.0);
+      setPriceTier(customer.priceTier === 'wholesale' ? 'wholesale' : 'retail');
     }
   }, [customer]);
 
@@ -59,7 +62,8 @@ export const EditarClienteModal: React.FC<EditarClienteModalProps> = ({
         alias: alias.trim() || undefined,
         phone: phone.trim() || 'Sin teléfono registrado',
         address: address.trim() || 'Sector Bodega',
-        creditLimitUSD: Number(creditLimitUSD) || 50.0
+        creditLimitUSD: Number(creditLimitUSD) || 50.0,
+        priceTier
       });
 
       onClose();
@@ -232,6 +236,25 @@ export const EditarClienteModal: React.FC<EditarClienteModalProps> = ({
               />
             </div>
           </div>
+
+          {/* Tarifa Revendedor / Mayorista */}
+          <label className="flex items-start gap-3 p-3 rounded-xl border border-[#0051d5]/25 bg-[#f0f3ff] cursor-pointer hover:bg-[#e7eeff]/70 transition-colors">
+            <input
+              type="checkbox"
+              checked={priceTier === 'wholesale'}
+              onChange={(e) => setPriceTier(e.target.checked ? 'wholesale' : 'retail')}
+              className="mt-0.5 w-4 h-4 accent-[#0051d5] rounded cursor-pointer"
+            />
+            <div className="text-xs">
+              <span className="font-bold text-[#111c2d] flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[15px] text-[#0051d5]">storefront</span>
+                Cliente Revendedor / Mayorista
+              </span>
+              <span className="text-[11px] text-[#554336] block mt-0.5">
+                Aplica automáticamente el precio al mayor de cada producto en ventas y fiados registrados por chat.
+              </span>
+            </div>
+          </label>
 
           {/* Form Actions */}
           <div className="pt-3 border-t border-[#E2D9CC] flex items-center justify-end gap-2.5">

@@ -138,10 +138,135 @@ async function sendTelegramMessage(chatId: number | string, htmlText: string): P
 export type MessageIntent =
   | 'delete_ticket'
   | 'debt_query'
+  | 'set_customer_tier'
+  | 'set_wholesale_price'
   | 'inventory_summary'
   | 'stock_query'
   | 'inventory_add'
   | 'sale';
+
+export function hasWholesaleMessageHint(rawText: string): boolean {
+  const normClean = normalizeStr(rawText).replace(/[¿?!¡.,:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return /\b(precio\s+(?:al\s+|de\s+)?mayor(?:ista)?|al\s+mayor|tarifa\s+(?:de\s+)?(?:revendedor|mayorista)|como\s+revendedor|para\s+revendedor)\b/i.test(
+    normClean
+  );
+}
+
+function parsePriceTokenToUSD(token: string, exchangeRate: number): number | undefined {
+  const cleaned = normalizeStr(token);
+  const numMatch = cleaned.match(/(\d+(?:[.,]\d+)?)/);
+  if (!numMatch) return undefined;
+  const rawAmount = Number(numMatch[1].replace(',', '.'));
+  if (!(rawAmount > 0)) return undefined;
+  const isBs = /\b(bs|bolivar|bolivares)\b/i.test(cleaned);
+  return isBs ? Number((rawAmount / exchangeRate).toFixed(2)) : Number(rawAmount.toFixed(2));
+}
+
+export function extractManualPriceUSD(rawText: string, exchangeRate: number): number | undefined {
+  const norm = normalizeStr(rawText);
+  // Look for explicit currency indicator ("$1.00", "1.00$", "1.00 usd", "350 bs", "a 350 bolívares")
+  const match = norm.match(
+    /(?:\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivar|bolivares))\b|\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*\$/i
+  );
+  if (!match) return undefined;
+  return parsePriceTokenToUSD(match[0], exchangeRate);
+}
+
+export function parseCustomerTierCommand(
+  rawText: string
+): { customerName: string; tier: 'wholesale' | 'retail' } | null {
+  const normClean = normalizeStr(rawText)
+    .replace(/[¿?!¡,:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!normClean) return null;
+  if (/\b(vendi|vende|venta|compro|compre|fiado|fiao|anota|anotale)\b/.test(normClean)) {
+    return null;
+  }
+
+  // Mark as wholesale / revendedor
+  const mWholesale1 = normClean.match(
+    /^(?:marcar|poner|establecer|configurar|asignar)\s+(?:a\s+|al\s+cliente\s+)?(.+?)\s+(?:como|en(?:\s+tarifa)?)\s+(?:revendedor(?:a)?|mayorista|precio\s+(?:al\s+)?mayor)$/i
+  );
+  if (mWholesale1?.[1]) {
+    return { customerName: mWholesale1[1].trim(), tier: 'wholesale' };
+  }
+
+  const mWholesale2 = normClean.match(
+    /^(?:hacer|volver|convertir(?:\s+en)?)\s+(?:revendedor(?:a)?|mayorista)\s+(?:a\s+)?(.+)$/i
+  );
+  if (mWholesale2?.[1]) {
+    return { customerName: mWholesale2[1].trim(), tier: 'wholesale' };
+  }
+
+  const mWholesale3 = normClean.match(
+    /^(?:activar|dar)\s+(?:tarifa|precio)\s+(?:de\s+)?(?:revendedor(?:a)?|mayorista|al\s+mayor)\s+(?:a|para)\s+(.+)$/i
+  );
+  if (mWholesale3?.[1]) {
+    return { customerName: mWholesale3[1].trim(), tier: 'wholesale' };
+  }
+
+  // Unmark / switch back to retail
+  const mRetail1 = normClean.match(
+    /^(?:quitar|remover|eliminar|sacar|desactivar)\s+(?:el\s+|la\s+)?(?:tarifa\s+(?:de\s+)?|precio\s+(?:de\s+)?)?(?:revendedor(?:a)?|mayorista|al\s+mayor)\s+(?:a|de|para)\s+(.+)$/i
+  );
+  if (mRetail1?.[1]) {
+    return { customerName: mRetail1[1].trim(), tier: 'retail' };
+  }
+
+  const mRetail2 = normClean.match(
+    /^(?:desmarcar|quitar)\s+(?:a\s+)?(.+?)\s+(?:como|de)\s+(?:revendedor(?:a)?|mayorista)$/i
+  );
+  if (mRetail2?.[1]) {
+    return { customerName: mRetail2[1].trim(), tier: 'retail' };
+  }
+
+  const mRetail3 = normClean.match(
+    /^(?:pasar|cambiar|marcar|poner)\s+(?:a\s+)?(.+?)\s+(?:a|como)\s+(?:cliente\s+)?(?:detal|minorista|normal|estandar)$/i
+  );
+  if (mRetail3?.[1]) {
+    return { customerName: mRetail3[1].trim(), tier: 'retail' };
+  }
+
+  return null;
+}
+
+export function parseSetWholesalePriceCommand(
+  rawText: string,
+  exchangeRate: number
+): { productName: string; wholesalePriceUSD: number } | null {
+  const norm = normalizeStr(rawText).replace(/[¿?!¡:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!norm) return null;
+
+  if (
+    /^(?:agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer|llegaron|llego|recibi|entrada|vendi|vende|venta|fiado|fiao)\b/.test(
+      norm
+    )
+  ) {
+    return null;
+  }
+
+  const m1 = norm.match(
+    /^(?:(?:poner|fijar|asignar|actualizar|cambiar|establecer|configurar)\s+)?(?:el\s+)?precio\s+(?:al\s+|de\s+)?(?:mayor|mayorista|revendedor)\s+(?:de|del|de\s+la|de\s+los|a|para)\s+(.+?)\s+(?:(?:a|en|es|=)\s+)?(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivares)?)$/i
+  );
+  const m2 = norm.match(
+    /^(?:mayor|mayorista)\s+(?:de|del|de\s+la|de\s+los)\s+(.+?)\s+(?:(?:a|en|es|=)\s+)?(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivares)?)$/i
+  );
+  // Also support "precio mayor mani salado $1.10" without preposition
+  const m3 = norm.match(
+    /^(?:(?:poner|fijar|asignar|actualizar|cambiar)\s+)?(?:el\s+)?precio\s+(?:al\s+)?(?:mayor|mayorista|revendedor)\s+(.+?)\s+(\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|bs|bolivares))$/i
+  );
+
+  const matched = m1 || m2 || m3;
+  if (!matched) return null;
+
+  const productName = matched[1].replace(/^(?:el|la|los|las)\s+/i, '').trim();
+  const wholesalePriceUSD = parsePriceTokenToUSD(matched[2], exchangeRate);
+  if (!productName || !(wholesalePriceUSD && wholesalePriceUSD > 0)) return null;
+
+  return { productName, wholesalePriceUSD };
+}
 
 export function extractTicketNumber(rawText: string): number | null {
   const norm = normalizeStr(rawText);
@@ -233,6 +358,14 @@ export function detectMessageIntent(rawText: string): MessageIntent {
 
   if (hasExplicitInventoryPrefix) {
     return 'inventory_add';
+  }
+
+  if (parseCustomerTierCommand(rawText) !== null) {
+    return 'set_customer_tier';
+  }
+
+  if (parseSetWholesalePriceCommand(rawText, 877.9) !== null) {
+    return 'set_wholesale_price';
   }
 
   if (extractDebtQueryCustomer(rawText) !== null) {
@@ -590,7 +723,11 @@ export function formatInventorySummaryMessage(
     });
     const statusBadge =
       stockVal <= 0 ? ' ❌ <i>Agotado</i>' : stockVal <= 3 ? ' ⚠️ <i>Bajo</i>' : '';
-    return `• <b>${escapeHtml(String(p.name || 'Producto'))}</b>: ${stockVal} uds — $${priceUSD.toFixed(2)} (Bs. ${priceBsStr})${statusBadge}`;
+    const wholesaleTag =
+      typeof p.wholesalePrice === 'number' && p.wholesalePrice > 0
+        ? ` | Mayor: $${Number(p.wholesalePrice).toFixed(2)}`
+        : '';
+    return `• <b>${escapeHtml(String(p.name || 'Producto'))}</b>: ${stockVal} uds — $${priceUSD.toFixed(2)} (Bs. ${priceBsStr})${wholesaleTag}${statusBadge}`;
   });
 
   let message = `📦 <b>Inventario actual — ${escapeHtml(orgName)}</b>\n${lines.join('\n')}`;
@@ -619,6 +756,7 @@ export interface ParsedInventoryItem {
   productName: string;
   quantity: number;
   priceUSD?: number;
+  wholesalePrice?: number;
   unit?: string;
 }
 
@@ -642,8 +780,31 @@ export function parseInventoryAddLocally(
   const items: ParsedInventoryItem[] = [];
 
   for (const seg of segments) {
+    // Handle standalone wholesale price segment attached to previous item (e.g. "..., mayor $1.10")
+    const onlyWholesale = seg.match(
+      /^(?:(?:precio|pvp)\s+(?:al\s+)?)?(?:al\s+)?mayor(?:ista)?\s*(?:a|en|por|:|=)?\s*(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?)$/i
+    );
+    if (onlyWholesale && items.length > 0) {
+      const wp = parsePriceTokenToUSD(onlyWholesale[1], exchangeRate);
+      if (wp && wp > 0) {
+        items[items.length - 1].wholesalePrice = wp;
+      }
+      continue;
+    }
+
+    // Extract optional trailing inline wholesale price (e.g. "30 mani salado a $1.30 mayor $1.10")
+    let mainSeg = seg;
+    let wholesalePrice: number | undefined;
+    const inlineWholesale = seg.match(
+      /\s+(?:(?:precio|pvp)\s+(?:al\s+)?)?(?:al\s+)?mayor(?:ista)?\s*(?:a|en|por|:|=)?\s*(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?)$/i
+    );
+    if (inlineWholesale) {
+      wholesalePrice = parsePriceTokenToUSD(inlineWholesale[1], exchangeRate);
+      mainSeg = seg.slice(0, inlineWholesale.index).trim();
+    }
+
     // Match patterns like: "20 harinas pan a $1.20", "15 refrescos a 2.5$", "10 aceites a 350 bs", "12 arroz"
-    const match = seg.match(
+    const match = mainSeg.match(
       /^(\d+(?:[.,]\d+)?)\s+(?:de\s+)?(.+?)(?:\s+(?:a|en|por|precio)\s+(\$?\s*\d+(?:[.,]\d+)?\s*(?:\$|usd|dolares|dólares|bs|bolivares|bolívares)?))?$/i
     );
     if (!match) continue;
@@ -653,20 +814,7 @@ export function parseInventoryAddLocally(
 
     let name = match[2].trim();
     const pricePart = match[3]?.trim();
-    let priceUSD: number | undefined;
-
-    if (pricePart) {
-      const numMatch = pricePart.match(/(\d+(?:[.,]\d+)?)/);
-      if (numMatch) {
-        const rawAmount = Number(numMatch[1].replace(',', '.'));
-        if (rawAmount > 0) {
-          const isBs = /\b(bs|bolivar|bolivares|bolívares)\b/i.test(pricePart);
-          priceUSD = isBs
-            ? Number((rawAmount / exchangeRate).toFixed(2))
-            : Number(rawAmount.toFixed(2));
-        }
-      }
-    }
+    const priceUSD = pricePart ? parsePriceTokenToUSD(pricePart, exchangeRate) : undefined;
 
     // Capitalize first letter cleanly
     name = name.charAt(0).toUpperCase() + name.slice(1);
@@ -674,6 +822,7 @@ export function parseInventoryAddLocally(
       productName: name,
       quantity: qty,
       ...(priceUSD !== undefined ? { priceUSD } : {}),
+      ...(wholesalePrice !== undefined ? { wholesalePrice } : {}),
     });
   }
 
@@ -717,7 +866,8 @@ Extrae cada producto con:
 - productId: ID del catálogo si coincide claramente con un producto existente (o vacío si es producto nuevo).
 - productName: Nombre limpio y en singular/comercial del producto (ej. "Harina PAN", "Refresco", "Aceite").
 - quantity: Cantidad numérica positiva a sumar al stock.
-- priceUSD: Precio de venta unitario en USD ($). Si el usuario lo dio en Bolívares (Bs), divídelo entre ${exchangeRate} y redondéalo a 2 decimales. Si no indicó precio, devuelve 0.
+- priceUSD: Precio de venta detal unitario en USD ($). Si el usuario lo dio en Bolívares (Bs), divídelo entre ${exchangeRate} y redondéalo a 2 decimales. Si no indicó precio, devuelve 0.
+- wholesalePrice: Precio al mayor / revendedor unitario en USD ($) si el usuario lo indicó (ej. "mayor $1.10"); de lo contrario devuelve 0.
 - unit: Unidad (ej. "und.", "paq.", "bot.", "Kg").
 
 Catálogo existente:
@@ -743,6 +893,7 @@ ${catalogSummary || '(Catálogo vacío)'}
                   productName: { type: Type.STRING },
                   quantity: { type: Type.NUMBER },
                   priceUSD: { type: Type.NUMBER },
+                  wholesalePrice: { type: Type.NUMBER },
                   unit: { type: Type.STRING },
                 },
                 required: ['productName', 'quantity'],
@@ -763,6 +914,9 @@ ${catalogSummary || '(Catálogo vacío)'}
           quantity: Math.max(0.01, Number(it.quantity || 1)),
           ...(typeof it.priceUSD === 'number' && it.priceUSD > 0
             ? { priceUSD: Number(it.priceUSD.toFixed(2)) }
+            : {}),
+          ...(typeof it.wholesalePrice === 'number' && it.wholesalePrice > 0
+            ? { wholesalePrice: Number(it.wholesalePrice.toFixed(2)) }
             : {}),
           unit: it.unit || undefined,
         }));
@@ -928,9 +1082,13 @@ export async function handleTelegramWebhook(
     const orgName = (orgDoc.data()?.nombre_negocio || 'Mi Bodega').toString();
 
     const intent = detectMessageIntent(rawText);
-    const needsProducts = intent !== 'debt_query';
-    const needsFinance =
-      intent === 'sale' || intent === 'delete_ticket' || intent === 'debt_query';
+    const needsProducts = intent !== 'debt_query' && intent !== 'set_customer_tier';
+    const needsCustomers =
+      intent === 'sale' ||
+      intent === 'delete_ticket' ||
+      intent === 'debt_query' ||
+      intent === 'set_customer_tier';
+    const needsSales = intent === 'sale' || intent === 'delete_ticket' || intent === 'debt_query';
     const needsLedger = intent === 'delete_ticket' || intent === 'debt_query';
 
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
@@ -938,10 +1096,10 @@ export async function handleTelegramWebhook(
         ? adminDb.collection('products').where('organization_id', '==', orgId).get()
         : Promise.resolve(null),
       adminDb.collection('settings').doc(orgId).get(),
-      needsFinance
+      needsCustomers
         ? adminDb.collection('customers').where('organization_id', '==', orgId).get()
         : Promise.resolve(null),
-      needsFinance
+      needsSales
         ? adminDb.collection('sales').where('organization_id', '==', orgId).get()
         : Promise.resolve(null),
       needsLedger
@@ -1152,6 +1310,106 @@ export async function handleTelegramWebhook(
     }
 
     // -----------------------------------------------------------------------
+    // 2.4 CONFIGURAR CLIENTE REVENDEDOR / MAYORISTA POR CHAT
+    // -----------------------------------------------------------------------
+    if (intent === 'set_customer_tier') {
+      const cmd = parseCustomerTierCommand(rawText);
+      if (!cmd) {
+        await sendTelegramMessage(
+          chatId,
+          `⚠️ Indica el cliente a actualizar.\nEjemplo: <i>Marcar a Mamá de Mariana como revendedor</i>`
+        );
+        return { status: 200, body: { ok: false, intent: 'set_customer_tier', reason: 'invalid_command' } };
+      }
+
+      const matches = findMatchingCustomers(cmd.customerName, customers, [], []);
+      if (matches.length === 0 || !matches[0].id) {
+        await sendTelegramMessage(
+          chatId,
+          `🔍 No encontré al cliente <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>.`
+        );
+        return { status: 200, body: { ok: false, intent: 'set_customer_tier', matches: 0 } };
+      }
+
+      if (matches.length > 1 && matches[0].score < 95 && matches[0].score - matches[1].score < 15) {
+        const listLines = matches
+          .slice(0, 5)
+          .map((m) => `• <b>${escapeHtml(m.name)}</b>`)
+          .join('\n');
+        await sendTelegramMessage(
+          chatId,
+          `👥 Encontré varios clientes parecidos a <i>"${escapeHtml(cmd.customerName)}"</i>:\n${listLines}\n\nIndica el nombre completo para actualizar su tarifa.`
+        );
+        return { status: 200, body: { ok: true, intent: 'set_customer_tier', ambiguous: true } };
+      }
+
+      const targetCust = matches[0];
+      await adminDb.collection('customers').doc(targetCust.id!).update({
+        priceTier: cmd.tier,
+        updatedAt: new Date().toISOString(),
+      });
+
+      const responseHtml =
+        cmd.tier === 'wholesale'
+          ? `🏷️ <b>${escapeHtml(targetCust.name)}</b> quedó marcado como <b>Revendedor / Mayorista</b> en <b>${escapeHtml(orgName)}</b>.\nLas próximas ventas o fiados aplicarán automáticamente el precio al mayor cuando el producto lo tenga configurado.`
+          : `✅ <b>${escapeHtml(targetCust.name)}</b> volvió a tarifa <b>Detal (Normal)</b> en <b>${escapeHtml(orgName)}</b>.`;
+
+      await sendTelegramMessage(chatId, responseHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: 'set_customer_tier', customerId: targetCust.id, priceTier: cmd.tier },
+      };
+    }
+
+    // -----------------------------------------------------------------------
+    // 2.4.5 ACTUALIZAR PRECIO AL MAYOR DE PRODUCTO POR CHAT
+    // -----------------------------------------------------------------------
+    if (intent === 'set_wholesale_price') {
+      const cmd = parseSetWholesalePriceCommand(rawText, exchangeRate);
+      if (!cmd) {
+        await sendTelegramMessage(
+          chatId,
+          `⚠️ Indica el producto y el precio al mayor.\nEjemplo: <i>Precio mayor de maní salado $1.10</i>`
+        );
+        return { status: 200, body: { ok: false, intent: 'set_wholesale_price', reason: 'invalid_command' } };
+      }
+
+      const matchedProd = findMatchingProduct(products, cmd.productName);
+      if (!matchedProd) {
+        await sendTelegramMessage(
+          chatId,
+          `🔍 No encontré el producto <i>"${escapeHtml(cmd.productName)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`
+        );
+        return { status: 200, body: { ok: false, intent: 'set_wholesale_price', matches: 0 } };
+      }
+
+      const wholesaleUSD = Number(cmd.wholesalePriceUSD.toFixed(2));
+      await adminDb.collection('products').doc(matchedProd.id).update({
+        wholesalePrice: wholesaleUSD,
+        updatedAt: new Date().toISOString(),
+      });
+
+      const retailUSD = Number(matchedProd.priceUSD ?? matchedProd.price ?? 0);
+      const wholesaleBsStr = Number((wholesaleUSD * exchangeRate).toFixed(2)).toLocaleString('es-VE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
+      await sendTelegramMessage(
+        chatId,
+        `🏷️ <b>Precio al mayor actualizado en ${escapeHtml(orgName)}</b>\n` +
+          `• Producto: <b>${escapeHtml(matchedProd.name)}</b>\n` +
+          `• Precio detal: $${retailUSD.toFixed(2)}\n` +
+          `• Precio mayor / revendedor: <b>$${wholesaleUSD.toFixed(2)}</b> (Bs. ${wholesaleBsStr})`
+      );
+
+      return {
+        status: 200,
+        body: { ok: true, intent: 'set_wholesale_price', productId: matchedProd.id, wholesalePrice: wholesaleUSD },
+      };
+    }
+
+    // -----------------------------------------------------------------------
     // 2.5 CONSULTA GENERAL DE INVENTARIO ("ver inventario", "qué productos tengo")
     // -----------------------------------------------------------------------
     if (intent === 'inventory_summary') {
@@ -1202,7 +1460,11 @@ export async function handleTelegramWebhook(
           maximumFractionDigits: 2,
         });
         const unit = p.unit || 'und.';
-        return `• <b>${escapeHtml(p.name)}</b>: <b>${stockVal}</b> ${escapeHtml(unit)} — <b>$${priceUSD.toFixed(2)}</b> (Bs. ${priceBsStr})`;
+        const wholesaleTag =
+          typeof p.wholesalePrice === 'number' && p.wholesalePrice > 0
+            ? ` | Mayor: <b>$${Number(p.wholesalePrice).toFixed(2)}</b>`
+            : '';
+        return `• <b>${escapeHtml(p.name)}</b>: <b>${stockVal}</b> ${escapeHtml(unit)} — <b>$${priceUSD.toFixed(2)}</b> (Bs. ${priceBsStr})${wholesaleTag}`;
       });
 
       await sendTelegramMessage(
@@ -1240,18 +1502,30 @@ export async function handleTelegramWebhook(
             typeof item.priceUSD === 'number' && item.priceUSD > 0
               ? Number(item.priceUSD.toFixed(2))
               : Number(matched.priceUSD ?? matched.price ?? 0);
+          const finalWholesaleUSD =
+            typeof item.wholesalePrice === 'number' && item.wholesalePrice > 0
+              ? Number(item.wholesalePrice.toFixed(2))
+              : undefined;
 
           batch.update(adminDb.collection('products').doc(matched.id), {
             currentStock: newStock,
             stock: newStock,
             priceUSD: finalPriceUSD,
             price: finalPriceUSD,
+            ...(finalWholesaleUSD !== undefined ? { wholesalePrice: finalWholesaleUSD } : {}),
             updatedAt: nowIso,
           });
 
           const unit = matched.unit || item.unit || 'uds';
+          const effectiveWholesale =
+            finalWholesaleUSD ??
+            (typeof matched.wholesalePrice === 'number' && matched.wholesalePrice > 0
+              ? Number(matched.wholesalePrice)
+              : undefined);
+          const wholesaleNote =
+            effectiveWholesale !== undefined ? ` — Mayor: <b>$${effectiveWholesale.toFixed(2)}</b>` : '';
           summaryLines.push(
-            `• <b>${escapeHtml(matched.name)}</b>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${newStock}</b>) — Precio: <b>$${finalPriceUSD.toFixed(2)}</b>`
+            `• <b>${escapeHtml(matched.name)}</b>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${newStock}</b>) — Precio: <b>$${finalPriceUSD.toFixed(2)}</b>${wholesaleNote}`
           );
         } else {
           const newId = `prod-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
@@ -1260,6 +1534,10 @@ export async function handleTelegramWebhook(
             typeof item.priceUSD === 'number' && item.priceUSD > 0
               ? Number(item.priceUSD.toFixed(2))
               : 0;
+          const finalWholesaleUSD =
+            typeof item.wholesalePrice === 'number' && item.wholesalePrice > 0
+              ? Number(item.wholesalePrice.toFixed(2))
+              : undefined;
           const costUSD = finalPriceUSD > 0 ? Number((finalPriceUSD / 1.3).toFixed(2)) : 0;
           const prefix = normalizeStr(cleanName).replace(/[^a-z0-9]/g, '').slice(0, 3).toUpperCase() || 'PRD';
           const code = `${prefix}-${String(Date.now()).slice(-3)}`;
@@ -1275,6 +1553,7 @@ export async function handleTelegramWebhook(
             costUSD,
             priceUSD: finalPriceUSD,
             price: finalPriceUSD,
+            ...(finalWholesaleUSD !== undefined ? { wholesalePrice: finalWholesaleUSD } : {}),
             marginPercent: 30,
             currentStock: qty,
             stock: qty,
@@ -1286,8 +1565,10 @@ export async function handleTelegramWebhook(
             updatedAt: nowIso,
           });
 
+          const wholesaleNote =
+            finalWholesaleUSD !== undefined ? ` — Mayor: <b>$${finalWholesaleUSD.toFixed(2)}</b>` : '';
           summaryLines.push(
-            `• <b>${escapeHtml(cleanName)}</b> <i>(Nuevo)</i>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${qty}</b>) — Precio: <b>$${finalPriceUSD.toFixed(2)}</b>`
+            `• <b>${escapeHtml(cleanName)}</b> <i>(Nuevo)</i>: +${qty} ${escapeHtml(unit)} (Stock total: <b>${qty}</b>) — Precio: <b>$${finalPriceUSD.toFixed(2)}</b>${wholesaleNote}`
           );
         }
       }
@@ -1315,6 +1596,7 @@ export async function handleTelegramWebhook(
       quantity: number;
       unit?: string;
       priceUSD?: number;
+      rawMention?: string;
     }> = [];
     let isCreditOrDebt = false;
     let paymentMethodHint = '';
@@ -1369,19 +1651,71 @@ export async function handleTelegramWebhook(
       return { status: 200, body: { ok: false, reason: 'no_items_detected' } };
     }
 
+    const paymentMethod = isCreditOrDebt
+      ? 'fiado'
+      : paymentMethodHint || 'efectivo_usd';
+    const isFiado = paymentMethod === 'fiado' || isCreditOrDebt;
+    const customerNameRaw = (detectedCustomerName || (isFiado ? 'Cliente Fiado' : 'Consumidor Final')).trim();
+
+    // Resolve registered customer BEFORE pricing items so wholesale/reseller priceTier applies
+    const matchedRegisteredCustomer =
+      (detectedCustomerId ? customers.find((c) => c.id === detectedCustomerId) : undefined) ||
+      (detectedCustomerName
+        ? customers.find(
+            (c) =>
+              normalizeCustomerName(String(c.name || '')) === normalizeCustomerName(detectedCustomerName) ||
+              (c.alias &&
+                normalizeCustomerName(String(c.alias)) === normalizeCustomerName(detectedCustomerName))
+          ) ||
+          (() => {
+            const fuzzy = findMatchingCustomers(detectedCustomerName, customers, [], []);
+            return fuzzy.length > 0 && fuzzy[0].id
+              ? customers.find((c) => c.id === fuzzy[0].id)
+              : undefined;
+          })()
+        : undefined);
+
+    const customerName = matchedRegisteredCustomer?.name || customerNameRaw;
+    const customerIsWholesale = matchedRegisteredCustomer?.priceTier === 'wholesale';
+    const messageRequestsWholesale = hasWholesaleMessageHint(rawText);
+    const applyWholesaleTier = customerIsWholesale || messageRequestsWholesale;
+
     const batch = adminDb.batch();
     const nowIso = new Date().toISOString();
     const saleItems: any[] = [];
     let totalUSD = 0;
     let totalBs = 0;
+    let wholesaleApplied = false;
 
     for (const item of parsedItems) {
       const matched = findMatchingProduct(products, item.productName, item.productId);
 
       const qty = Math.max(0.01, Number(item.quantity || 1));
-      const pricingType = matched?.pricingType || 'usd_anchored';
-      const fixedPriceBs = Number(matched?.fixedPriceBs || 0);
-      const unitPriceUSD = matched ? Number(matched.priceUSD ?? matched.price ?? 0) : Number(item.priceUSD || 0);
+      const manualPriceSource = item.rawMention || (parsedItems.length === 1 ? rawText : '');
+      const manualPriceUSD = extractManualPriceUSD(manualPriceSource, exchangeRate);
+
+      let pricingType = matched?.pricingType || 'usd_anchored';
+      let fixedPriceBs = Number(matched?.fixedPriceBs || 0);
+      let unitPriceUSD = 0;
+
+      if (manualPriceUSD !== undefined && manualPriceUSD > 0) {
+        // Respect explicit manual price stated by the user
+        pricingType = 'usd_anchored';
+        fixedPriceBs = 0;
+        unitPriceUSD = manualPriceUSD;
+      } else if (
+        applyWholesaleTier &&
+        matched &&
+        typeof matched.wholesalePrice === 'number' &&
+        matched.wholesalePrice > 0
+      ) {
+        pricingType = 'usd_anchored';
+        fixedPriceBs = 0;
+        unitPriceUSD = Number(matched.wholesalePrice);
+        wholesaleApplied = true;
+      } else {
+        unitPriceUSD = matched ? Number(matched.priceUSD ?? matched.price ?? 0) : Number(item.priceUSD || 0);
+      }
 
       const subtotalBs =
         pricingType === 'fixed_bs' && fixedPriceBs > 0
@@ -1422,12 +1756,6 @@ export async function handleTelegramWebhook(
     totalUSD = Number(totalUSD.toFixed(2));
     totalBs = Number(totalBs.toFixed(2));
 
-    const paymentMethod = isCreditOrDebt
-      ? 'fiado'
-      : paymentMethodHint || 'efectivo_usd';
-    const isFiado = paymentMethod === 'fiado' || isCreditOrDebt;
-    const customerName = (detectedCustomerName || (isFiado ? 'Cliente Fiado' : 'Consumidor Final')).trim();
-
     let maxTicket = 0;
     salesSnap?.docs.forEach((s) => {
       const t = Number(s.data()?.ticketNumber || 0);
@@ -1439,16 +1767,11 @@ export async function handleTelegramWebhook(
     const nowDate = new Date();
     const timeStr = nowDate.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' });
 
-    let customerId = detectedCustomerId;
+    let customerId = matchedRegisteredCustomer?.id || detectedCustomerId;
     let newDebtUSD = 0;
 
     if (isFiado) {
-      const existingCustomer = customers.find(
-        (c) =>
-          (customerId && c.id === customerId) ||
-          normalizeStr(c.name) === normalizeStr(customerName) ||
-          (c.alias && normalizeStr(c.alias) === normalizeStr(customerName))
-      );
+      const existingCustomer = matchedRegisteredCustomer;
 
       if (!existingCustomer) {
         customerId = `cust-${Date.now()}`;
@@ -1463,6 +1786,7 @@ export async function handleTelegramWebhook(
           currentDebtUSD: newDebtUSD,
           lastPurchaseDate: 'Hoy',
           status: 'al_dia',
+          priceTier: 'retail',
           updatedAt: nowIso,
         });
       } else {
@@ -1535,6 +1859,9 @@ export async function handleTelegramWebhook(
       `${itemsLines}\n` +
       `💰 Total: <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsFormatted})`;
 
+    if (wholesaleApplied) {
+      receipt += `\n🏷️ <i>Tarifa Revendedor aplicada</i>`;
+    }
     if (isFiado) {
       receipt += `\n👤 Cliente: <b>${escapeHtml(customerName)}</b> (Saldo: $${newDebtUSD.toFixed(2)})`;
     }

@@ -27,6 +27,7 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
   const [roundCents, setRoundCents] = useState(true);
   const [pricingType, setPricingType] = useState<'usd_anchored' | 'fixed_bs'>('usd_anchored');
   const [fixedPriceBs, setFixedPriceBs] = useState<number>(0);
+  const [wholesalePriceInput, setWholesalePriceInput] = useState<string>('');
   const [currentStock, setCurrentStock] = useState(0);
   const [minStock, setMinStock] = useState(1);
   const [supplier, setSupplier] = useState('');
@@ -48,6 +49,11 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         initialProduct.fixedPriceBs ||
           Number((initialProduct.priceUSD * exchangeRate).toFixed(2))
       );
+      setWholesalePriceInput(
+        initialProduct.wholesalePrice && initialProduct.wholesalePrice > 0
+          ? String(initialProduct.wholesalePrice)
+          : ''
+      );
     } else {
       setBarcode(`759${Math.floor(1000000000 + Math.random() * 9000000000)}`);
       setName('');
@@ -60,6 +66,7 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
       setSupplier('');
       setPricingType('usd_anchored');
       setFixedPriceBs(Number((1.30 * exchangeRate).toFixed(2)));
+      setWholesalePriceInput('');
     }
   }, [initialProduct, isOpen, exchangeRate]);
 
@@ -113,6 +120,12 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         ? initialProduct.code
         : name.slice(0, 3).toUpperCase() + '-' + Math.floor(100 + Math.random() * 900);
 
+      const parsedWholesale = parseFloat(wholesalePriceInput);
+      const validWholesale =
+        !isNaN(parsedWholesale) && parsedWholesale > 0
+          ? Number(parsedWholesale.toFixed(2))
+          : undefined;
+
       const productToSave: Product = {
         id,
         name: name.trim(),
@@ -121,13 +134,14 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         unit,
         costUSD,
         priceUSD: activePriceUSD,
+        ...(validWholesale !== undefined ? { wholesalePrice: validWholesale } : {}),
         marginPercent: pricingType === 'fixed_bs' ? fixedBsMargin : marginPercent,
         currentStock,
         minStock,
         supplier: supplier.trim() || 'Distribuidor General',
         barcode,
         pricingType,
-        fixedPriceBs: pricingType === 'fixed_bs' ? fixedPriceBs : undefined,
+        ...(pricingType === 'fixed_bs' ? { fixedPriceBs } : {}),
         updatedAt: new Date().toISOString()
       };
 
@@ -143,6 +157,7 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         setName('');
         setBarcode(`759${Math.floor(1000000000 + Math.random() * 9000000000)}`);
         setCurrentStock(12);
+        setWholesalePriceInput('');
       } else {
         onClose();
       }
@@ -455,6 +470,51 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
                   </p>
                 </div>
               )}
+            </div>
+
+            {/* Precio al Mayor / Revendedor (Opcional) */}
+            <div className="pt-2 border-t border-[#dbc2b0]/20 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label className="text-xs font-semibold text-[#554336] flex items-center gap-1.5 mb-1">
+                  <span className="material-symbols-outlined text-[15px] text-[#0051d5]">sell</span>
+                  Precio al Mayor / Revendedor ($ USD)
+                  <span className="text-[10px] font-normal text-[#554336]/80">(Opcional)</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-[#0051d5] text-sm">$</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={wholesalePriceInput}
+                    onChange={(e) => setWholesalePriceInput(e.target.value)}
+                    placeholder="Opcional (ej: 1.10)"
+                    className="w-full pl-7 pr-3 py-2 rounded-lg bg-[#f0f3ff] text-[#111c2d] text-sm font-bold border border-[#0051d5]/25 focus:outline-none focus:ring-2 focus:ring-[#0051d5] font-numeric-tally"
+                  />
+                </div>
+              </div>
+              <div className="text-[11px] text-[#554336] sm:pt-4">
+                {(() => {
+                  const wp = parseFloat(wholesalePriceInput);
+                  if (!isNaN(wp) && wp > 0) {
+                    const wpBs = (wp * exchangeRate).toLocaleString('es-VE', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    });
+                    const wpProfit = wp - costUSD;
+                    return (
+                      <span className="font-semibold text-[#0051d5] block">
+                        Mayor: {wpBs} Bs • Margen: {wpProfit >= 0 ? '+' : ''}${wpProfit.toFixed(2)} USD
+                      </span>
+                    );
+                  }
+                  return (
+                    <span>
+                      Si se deja vacío, clientes revendedores pagarán el precio detal normal.
+                    </span>
+                  );
+                })()}
+              </div>
             </div>
 
             {/* Visual Box Resumen del Precio al Cliente */}

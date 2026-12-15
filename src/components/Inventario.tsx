@@ -677,17 +677,22 @@ export const Inventario: React.FC<InventarioProps> = ({
                                 </span>
                               </>
                             ) : (
-                              <>
-                                <span className="font-black text-xs text-[#111c2d] font-numeric-tally">
-                                  ${prod.priceUSD.toFixed(2)} USD
+                                <>
+                                  <span className="font-black text-xs text-[#111c2d] font-numeric-tally">
+                                    ${prod.priceUSD.toFixed(2)} USD
+                                  </span>
+                                  <span className="text-[10px] font-bold text-[#006c4a] font-numeric-tally">
+                                    {priceBs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
+                                  </span>
+                                </>
+                              )}
+                              {typeof prod.wholesalePrice === 'number' && prod.wholesalePrice > 0 && (
+                                <span className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e7eeff] text-[#0051d5] text-[10px] font-bold font-numeric-tally">
+                                  Mayor: ${prod.wholesalePrice.toFixed(2)}
                                 </span>
-                                <span className="text-[10px] font-bold text-[#006c4a] font-numeric-tally">
-                                  {priceBs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </td>
+                              )}
+                            </div>
+                          </td>
 
                         <td className="py-3.5 px-3 text-center">
                           <span className="px-2 py-0.5 rounded-md bg-[#85f8c4]/40 text-[#002114] text-[11px] font-bold font-numeric-tally">

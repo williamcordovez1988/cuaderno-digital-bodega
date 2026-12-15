@@ -954,6 +954,7 @@ export async function updateCustomerProfile(
     phone: string;
     address: string;
     creditLimitUSD?: number;
+    priceTier?: 'retail' | 'wholesale';
   },
   orgId?: string
 ): Promise<Customer> {
@@ -966,6 +967,7 @@ export async function updateCustomerProfile(
   }
 
   const existing = cached[idx];
+  const nextPriceTier = updates.priceTier ?? existing.priceTier ?? 'retail';
   const updatedCustomer: Customer = {
     ...existing,
     name: updates.name.trim(),
@@ -973,6 +975,7 @@ export async function updateCustomerProfile(
     phone: updates.phone.trim(),
     address: updates.address.trim(),
     creditLimitUSD: updates.creditLimitUSD !== undefined ? Number(updates.creditLimitUSD) : existing.creditLimitUSD,
+    priceTier: nextPriceTier,
     id: existing.id,
     organization_id: existing.organization_id || targetOrg || '',
     currentDebtUSD: existing.currentDebtUSD,
@@ -1022,6 +1025,7 @@ export async function updateCustomerProfile(
         phone: updatedCustomer.phone,
         address: updatedCustomer.address,
         creditLimitUSD: updatedCustomer.creditLimitUSD,
+        priceTier: updatedCustomer.priceTier || 'retail',
         status: updatedCustomer.status,
         updatedAt: updatedCustomer.updatedAt
       });

@@ -667,6 +667,7 @@ export default function App() {
       phone: string;
       address: string;
       creditLimitUSD?: number;
+      priceTier?: 'retail' | 'wholesale';
     }
   ) => {
     try {

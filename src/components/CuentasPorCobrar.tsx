@@ -22,6 +22,7 @@ interface CuentasPorCobrarProps {
       phone: string;
       address: string;
       creditLimitUSD?: number;
+      priceTier?: 'retail' | 'wholesale';
     }
   ) => Promise<void>;
   onOpenNuevoFiadoModal?: (customer: Customer) => void;
@@ -590,6 +591,11 @@ export const CuentasPorCobrar: React.FC<CuentasPorCobrarProps> = ({
                                 "{cust.alias}"
                               </span>
                             )}
+                            {cust.priceTier === 'wholesale' && (
+                              <span className="text-[10px] font-bold text-[#0051d5] bg-[#e7eeff] px-1.5 py-0.5 rounded border border-[#0051d5]/20">
+                                Revendedor
+                              </span>
+                            )}
                             {isSettled ? (
                               <span className="material-symbols-outlined text-[15px] text-[#006c4a] shrink-0" title="Cuenta saldada ($0.00)">
                                 check_circle
@@ -775,6 +781,35 @@ export const CuentasPorCobrar: React.FC<CuentasPorCobrarProps> = ({
                       <span className="px-2 py-0.5 rounded-full bg-[#82f5c1] text-[#00714e] text-xs font-bold">
                         Cliente #{activeCustomer.id.replace(/\D/g, '').slice(-4) || '042'}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateCustomer(activeCustomer.id, {
+                            name: activeCustomer.name,
+                            alias: activeCustomer.alias,
+                            phone: activeCustomer.phone,
+                            address: activeCustomer.address,
+                            creditLimitUSD: activeCustomer.creditLimitUSD,
+                            priceTier:
+                              activeCustomer.priceTier === 'wholesale' ? 'retail' : 'wholesale',
+                          })
+                        }
+                        title={
+                          activeCustomer.priceTier === 'wholesale'
+                            ? 'Clic para cambiar a tarifa Detal normal'
+                            : 'Clic para marcar como Revendedor / Mayorista'
+                        }
+                        className={`h-6 px-2 rounded-md border text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-all active:scale-95 cursor-pointer ${
+                          activeCustomer.priceTier === 'wholesale'
+                            ? 'bg-[#0051d5] text-white border-[#0051d5] hover:bg-[#003ea8]'
+                            : 'bg-[#f0f3ff] text-[#0051d5] border-[#0051d5]/25 hover:bg-[#e7eeff]'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[13px]">storefront</span>
+                        <span>
+                          {activeCustomer.priceTier === 'wholesale' ? 'Revendedor' : 'Tarifa Detal'}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {

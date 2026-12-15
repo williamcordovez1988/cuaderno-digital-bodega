@@ -132,6 +132,7 @@ export interface Product {
   unit: string;
   costUSD: number;
   priceUSD: number;
+  wholesalePrice?: number;
   marginPercent: number;
   currentStock: number;
   minStock: number;
@@ -153,6 +154,7 @@ export interface Customer {
   currentDebtUSD: number;
   lastPurchaseDate: string;
   status: 'al_dia' | 'aviso' | 'vencido' | 'comercial';
+  priceTier?: 'retail' | 'wholesale';
   updatedAt: string;
 }
 

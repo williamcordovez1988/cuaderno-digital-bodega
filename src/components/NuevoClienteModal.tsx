@@ -20,6 +20,7 @@ export const NuevoClienteModal: React.FC<NuevoClienteModalProps> = ({
   const [address, setAddress] = useState('');
   const [creditLimitUSD, setCreditLimitUSD] = useState(50.00);
   const [initialDebtUSD, setInitialDebtUSD] = useState(0.00);
+  const [priceTier, setPriceTier] = useState<'retail' | 'wholesale'>('retail');
   const [isSaving, setIsSaving] = useState(false);
 
   if (!isOpen) return null;
@@ -44,6 +45,7 @@ export const NuevoClienteModal: React.FC<NuevoClienteModalProps> = ({
         currentDebtUSD: Number(initialDebtUSD) || 0.00,
         lastPurchaseDate: 'Hoy',
         status: initialDebtUSD > creditLimitUSD ? 'aviso' : 'al_dia',
+        priceTier,
         updatedAt: new Date().toISOString()
       };
 
@@ -168,6 +170,24 @@ export const NuevoClienteModal: React.FC<NuevoClienteModalProps> = ({
               />
             </div>
           </div>
+
+          <label className="flex items-start gap-3 p-3 rounded-xl border border-[#0051d5]/25 bg-[#f0f3ff] cursor-pointer hover:bg-[#e7eeff]/70 transition-colors">
+            <input
+              type="checkbox"
+              checked={priceTier === 'wholesale'}
+              onChange={(e) => setPriceTier(e.target.checked ? 'wholesale' : 'retail')}
+              className="mt-0.5 w-4 h-4 accent-[#0051d5] rounded cursor-pointer"
+            />
+            <div className="text-xs">
+              <span className="font-bold text-[#111c2d] flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[15px] text-[#0051d5]">storefront</span>
+                Marcar como Revendedor / Mayorista
+              </span>
+              <span className="text-[11px] text-[#554336] block mt-0.5">
+                Aplicará precio al mayor automáticamente cuando esté configurado en el producto.
+              </span>
+            </div>
+          </label>
 
           <div className="pt-2 flex items-center justify-end gap-2.5">
             <button
