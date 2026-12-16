@@ -118253,65 +118253,65 @@ var require_protos2 = __commonJS({
               return ExplainStats;
             })();
             v12.Firestore = (function() {
-              function Firestore3(rpcImpl, requestDelimited, responseDelimited) {
+              function Firestore4(rpcImpl, requestDelimited, responseDelimited) {
                 $protobuf.rpc.Service.call(this, rpcImpl, requestDelimited, responseDelimited);
               }
-              (Firestore3.prototype = Object.create($protobuf.rpc.Service.prototype)).constructor = Firestore3;
-              Firestore3.create = function create(rpcImpl, requestDelimited, responseDelimited) {
+              (Firestore4.prototype = Object.create($protobuf.rpc.Service.prototype)).constructor = Firestore4;
+              Firestore4.create = function create(rpcImpl, requestDelimited, responseDelimited) {
                 return new this(rpcImpl, requestDelimited, responseDelimited);
               };
-              Object.defineProperty(Firestore3.prototype.getDocument = function getDocument(request, callback) {
+              Object.defineProperty(Firestore4.prototype.getDocument = function getDocument(request, callback) {
                 return this.rpcCall(getDocument, $root.google.firestore.v1.GetDocumentRequest, $root.google.firestore.v1.Document, request, callback);
               }, "name", { value: "GetDocument" });
-              Object.defineProperty(Firestore3.prototype.listDocuments = function listDocuments(request, callback) {
+              Object.defineProperty(Firestore4.prototype.listDocuments = function listDocuments(request, callback) {
                 return this.rpcCall(listDocuments, $root.google.firestore.v1.ListDocumentsRequest, $root.google.firestore.v1.ListDocumentsResponse, request, callback);
               }, "name", { value: "ListDocuments" });
-              Object.defineProperty(Firestore3.prototype.updateDocument = function updateDocument(request, callback) {
+              Object.defineProperty(Firestore4.prototype.updateDocument = function updateDocument(request, callback) {
                 return this.rpcCall(updateDocument, $root.google.firestore.v1.UpdateDocumentRequest, $root.google.firestore.v1.Document, request, callback);
               }, "name", { value: "UpdateDocument" });
-              Object.defineProperty(Firestore3.prototype.deleteDocument = function deleteDocument(request, callback) {
+              Object.defineProperty(Firestore4.prototype.deleteDocument = function deleteDocument(request, callback) {
                 return this.rpcCall(deleteDocument, $root.google.firestore.v1.DeleteDocumentRequest, $root.google.protobuf.Empty, request, callback);
               }, "name", { value: "DeleteDocument" });
-              Object.defineProperty(Firestore3.prototype.batchGetDocuments = function batchGetDocuments(request, callback) {
+              Object.defineProperty(Firestore4.prototype.batchGetDocuments = function batchGetDocuments(request, callback) {
                 return this.rpcCall(batchGetDocuments, $root.google.firestore.v1.BatchGetDocumentsRequest, $root.google.firestore.v1.BatchGetDocumentsResponse, request, callback);
               }, "name", { value: "BatchGetDocuments" });
-              Object.defineProperty(Firestore3.prototype.beginTransaction = function beginTransaction(request, callback) {
+              Object.defineProperty(Firestore4.prototype.beginTransaction = function beginTransaction(request, callback) {
                 return this.rpcCall(beginTransaction, $root.google.firestore.v1.BeginTransactionRequest, $root.google.firestore.v1.BeginTransactionResponse, request, callback);
               }, "name", { value: "BeginTransaction" });
-              Object.defineProperty(Firestore3.prototype.commit = function commit(request, callback) {
+              Object.defineProperty(Firestore4.prototype.commit = function commit(request, callback) {
                 return this.rpcCall(commit, $root.google.firestore.v1.CommitRequest, $root.google.firestore.v1.CommitResponse, request, callback);
               }, "name", { value: "Commit" });
-              Object.defineProperty(Firestore3.prototype.rollback = function rollback(request, callback) {
+              Object.defineProperty(Firestore4.prototype.rollback = function rollback(request, callback) {
                 return this.rpcCall(rollback, $root.google.firestore.v1.RollbackRequest, $root.google.protobuf.Empty, request, callback);
               }, "name", { value: "Rollback" });
-              Object.defineProperty(Firestore3.prototype.runQuery = function runQuery(request, callback) {
+              Object.defineProperty(Firestore4.prototype.runQuery = function runQuery(request, callback) {
                 return this.rpcCall(runQuery, $root.google.firestore.v1.RunQueryRequest, $root.google.firestore.v1.RunQueryResponse, request, callback);
               }, "name", { value: "RunQuery" });
-              Object.defineProperty(Firestore3.prototype.executePipeline = function executePipeline(request, callback) {
+              Object.defineProperty(Firestore4.prototype.executePipeline = function executePipeline(request, callback) {
                 return this.rpcCall(executePipeline, $root.google.firestore.v1.ExecutePipelineRequest, $root.google.firestore.v1.ExecutePipelineResponse, request, callback);
               }, "name", { value: "ExecutePipeline" });
-              Object.defineProperty(Firestore3.prototype.runAggregationQuery = function runAggregationQuery(request, callback) {
+              Object.defineProperty(Firestore4.prototype.runAggregationQuery = function runAggregationQuery(request, callback) {
                 return this.rpcCall(runAggregationQuery, $root.google.firestore.v1.RunAggregationQueryRequest, $root.google.firestore.v1.RunAggregationQueryResponse, request, callback);
               }, "name", { value: "RunAggregationQuery" });
-              Object.defineProperty(Firestore3.prototype.partitionQuery = function partitionQuery(request, callback) {
+              Object.defineProperty(Firestore4.prototype.partitionQuery = function partitionQuery(request, callback) {
                 return this.rpcCall(partitionQuery, $root.google.firestore.v1.PartitionQueryRequest, $root.google.firestore.v1.PartitionQueryResponse, request, callback);
               }, "name", { value: "PartitionQuery" });
-              Object.defineProperty(Firestore3.prototype.write = function write(request, callback) {
+              Object.defineProperty(Firestore4.prototype.write = function write(request, callback) {
                 return this.rpcCall(write, $root.google.firestore.v1.WriteRequest, $root.google.firestore.v1.WriteResponse, request, callback);
               }, "name", { value: "Write" });
-              Object.defineProperty(Firestore3.prototype.listen = function listen(request, callback) {
+              Object.defineProperty(Firestore4.prototype.listen = function listen(request, callback) {
                 return this.rpcCall(listen, $root.google.firestore.v1.ListenRequest, $root.google.firestore.v1.ListenResponse, request, callback);
               }, "name", { value: "Listen" });
-              Object.defineProperty(Firestore3.prototype.listCollectionIds = function listCollectionIds(request, callback) {
+              Object.defineProperty(Firestore4.prototype.listCollectionIds = function listCollectionIds(request, callback) {
                 return this.rpcCall(listCollectionIds, $root.google.firestore.v1.ListCollectionIdsRequest, $root.google.firestore.v1.ListCollectionIdsResponse, request, callback);
               }, "name", { value: "ListCollectionIds" });
-              Object.defineProperty(Firestore3.prototype.batchWrite = function batchWrite(request, callback) {
+              Object.defineProperty(Firestore4.prototype.batchWrite = function batchWrite(request, callback) {
                 return this.rpcCall(batchWrite, $root.google.firestore.v1.BatchWriteRequest, $root.google.firestore.v1.BatchWriteResponse, request, callback);
               }, "name", { value: "BatchWrite" });
-              Object.defineProperty(Firestore3.prototype.createDocument = function createDocument(request, callback) {
+              Object.defineProperty(Firestore4.prototype.createDocument = function createDocument(request, callback) {
                 return this.rpcCall(createDocument, $root.google.firestore.v1.CreateDocumentRequest, $root.google.firestore.v1.Document, request, callback);
               }, "name", { value: "CreateDocument" });
-              return Firestore3;
+              return Firestore4;
             })();
             v12.GetDocumentRequest = (function() {
               function GetDocumentRequest(properties) {
@@ -160998,7 +160998,7 @@ var require_src16 = __commonJS({
     exports.DEFAULT_MAX_TRANSACTION_ATTEMPTS = 5;
     exports.DEFAULT_MAX_IDLE_CHANNELS = 1;
     var MAX_CONCURRENT_REQUESTS_PER_CLIENT = 100;
-    var Firestore3 = class {
+    var Firestore4 = class {
       /**
        * A client pool to distribute requests over multiple GAPIC clients in order
        * to work around a connection limit of 100 concurrent requests per client.
@@ -162097,10 +162097,10 @@ var require_src16 = __commonJS({
         });
       }
     };
-    exports.Firestore = Firestore3;
-    exports.default = Firestore3;
+    exports.Firestore = Firestore4;
+    exports.default = Firestore4;
     var existingExports = module.exports;
-    module.exports = Firestore3;
+    module.exports = Firestore4;
     module.exports = Object.assign(module.exports, existingExports);
     var cachedV1beta1;
     Object.defineProperty(module.exports, "v1beta1", {
@@ -217617,6 +217617,147 @@ async function sendTelegramMessage(chatId, htmlText) {
     console.error("[Telegram] Error enviando mensaje:", err);
   }
 }
+function parseLocalizedNumber(rawNum) {
+  const s2 = (rawNum || "").replace(/\s+/g, "");
+  if (!s2) return NaN;
+  const hasComma = s2.includes(",");
+  const hasDot = s2.includes(".");
+  if (hasComma && hasDot) {
+    if (s2.lastIndexOf(",") > s2.lastIndexOf(".")) {
+      return Number(s2.replace(/\./g, "").replace(",", "."));
+    }
+    return Number(s2.replace(/,/g, ""));
+  }
+  if (hasComma) {
+    if (/^\d{1,3}(?:,\d{3})+$/.test(s2)) {
+      return Number(s2.replace(/,/g, ""));
+    }
+    return Number(s2.replace(",", "."));
+  }
+  if (hasDot) {
+    if ((s2.match(/\./g) || []).length > 1) {
+      return Number(s2.replace(/\./g, ""));
+    }
+    return Number(s2);
+  }
+  return Number(s2);
+}
+function parseDebtPaymentCommand(rawText, exchangeRate) {
+  const norm = normalizeStr2(rawText);
+  if (!norm) return null;
+  const normClean = norm.replace(/[¿?!¡:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (extractTicketNumber(rawText) !== null) return null;
+  if (/^(?:agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer|llegaron|llego|recibi|entrada)\b/.test(normClean)) {
+    return null;
+  }
+  if (/\b(vendi|vende|venta|compro|compre|fiao|fiado\s+a)\b/.test(normClean)) {
+    return null;
+  }
+  if (/^(?:cuanto|cuantos|cuanta|cuantas|que|cual|cuales|consulta|consultar|ver|dime|muestrame|revisar)\b/.test(normClean)) {
+    return null;
+  }
+  const normVerbScan = normClean.replace(/\bpago\s+movil\b/g, "pagomovil");
+  const hasPrefixPaymentNoun = /^(?:(?:registrar|anotar)\s+(?:un\s+)?)?(?:abono|pago)\s+(?:(?:de|a|para)\s+|(?:de\s+(?:la|su)\s+)?(?:deuda|saldo|fiado|cuenta)\s+)/i.test(
+    normVerbScan
+  );
+  const hasPaymentVerb = /\b(?:pago|pagado|abono|abona|abonado|cancelo|cancela|cancelado|liquido|liquida|salda)\b/.test(
+    normVerbScan
+  ) || /\bsaldo\s+(?:su|la|el|toda|todo)\s+(?:deuda|saldo|fiado|cuenta)\b/.test(normVerbScan);
+  if (!hasPrefixPaymentNoun && !hasPaymentVerb) {
+    return null;
+  }
+  let reference;
+  let textWithoutRef = normVerbScan;
+  const refMatch = textWithoutRef.match(
+    /\b(?:referencia|ref\.?|nro\.?|numero|comprobante)\s*(?:#|:|n°|no\.?)?\s*([a-z0-9-]{2,24})\b/i
+  );
+  if (refMatch?.[1]) {
+    reference = refMatch[1].toUpperCase();
+    textWithoutRef = textWithoutRef.slice(0, refMatch.index) + " " + textWithoutRef.slice((refMatch.index || 0) + refMatch[0].length);
+    textWithoutRef = textWithoutRef.replace(/\s+/g, " ").trim();
+  }
+  let amountUSD;
+  let amountBs;
+  const usdMatch = textWithoutRef.match(
+    /(?:\$\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)|(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(?:\$|usd|dolares|dolar)\b)/i
+  );
+  const bsMatch = textWithoutRef.match(
+    /(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(?:bs\.?|bolivares|bolivar)\b/i
+  );
+  if (bsMatch?.[1]) {
+    const valBs = parseLocalizedNumber(bsMatch[1]);
+    if (valBs > 0) {
+      amountBs = Number(valBs.toFixed(2));
+      amountUSD = Number((valBs / exchangeRate).toFixed(2));
+    }
+  } else if (usdMatch) {
+    const rawUsd = usdMatch[1] || usdMatch[2] || "";
+    const valUsd = parseLocalizedNumber(rawUsd);
+    if (valUsd > 0) {
+      amountUSD = Number(valUsd.toFixed(2));
+      amountBs = Number((valUsd * exchangeRate).toFixed(2));
+    }
+  } else {
+    const plainNumMatch = textWithoutRef.match(
+      /(?:^|\s)(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?=\s*(?:$|en\b|por\b|de\s+(?:su|la)\b))/i
+    );
+    if (plainNumMatch?.[1]) {
+      const val = parseLocalizedNumber(plainNumMatch[1]);
+      if (val > 0) {
+        amountUSD = Number(val.toFixed(2));
+        amountBs = Number((val * exchangeRate).toFixed(2));
+      }
+    }
+  }
+  let paymentMethod = "Efectivo";
+  if (/\b(?:pagomovil|pago\s*movil)\b/i.test(normVerbScan)) {
+    paymentMethod = "Pago M\xF3vil";
+  } else if (/\b(?:transferencia|transf)\b/i.test(normVerbScan)) {
+    paymentMethod = "Transferencia";
+  } else if (/\bzelle\b/i.test(normVerbScan)) {
+    paymentMethod = "Zelle";
+  } else if (/\b(?:binance|usdt)\b/i.test(normVerbScan)) {
+    paymentMethod = "Binance / USDT";
+  } else if (/\b(?:biopago)\b/i.test(normVerbScan)) {
+    paymentMethod = "Biopago";
+  } else if (/\b(?:punto|tarjeta|debito)\b/i.test(normVerbScan)) {
+    paymentMethod = "Punto de Venta";
+  } else if (/\befectivo\b/i.test(normVerbScan)) {
+    paymentMethod = amountBs !== void 0 && !usdMatch ? "Efectivo Bs" : "Efectivo $";
+  }
+  const isFullSettlement = amountUSD === void 0 && /\b(?:su\s+deuda|la\s+deuda|toda\s+la\s+deuda|toda\s+su\s+deuda|su\s+saldo|el\s+saldo|todo\s+el\s+saldo|su\s+cuenta|la\s+cuenta|su\s+fiado|todo|completo|total)\b/i.test(
+    normVerbScan
+  );
+  if (amountUSD === void 0 && !isFullSettlement && !/\b(?:deuda|saldo|fiado|cuenta|abono)\b/i.test(normVerbScan)) {
+    return null;
+  }
+  let customerName = "";
+  const verbMatch = textWithoutRef.match(
+    /\b(?:pago|pagado|abono|abona|abonado|cancelo|cancela|cancelado|liquido|liquida|salda|saldo(?=\s+(?:su|la|el|toda|todo)\s+(?:deuda|saldo|fiado|cuenta)))\b/i
+  );
+  if (hasPrefixPaymentNoun) {
+    let afterPrefix = textWithoutRef.replace(
+      /^(?:(?:registrar|anotar)\s+(?:un\s+)?)?(?:abono|pago)\s+(?:(?:de|a|para)\s+(?:su\s+|la\s+)?(?:deuda|saldo|fiado|cuenta)\s+)?(?:de|del|a|para)\s+/i,
+      ""
+    ).trim();
+    afterPrefix = afterPrefix.replace(
+      /\s+(?:por|en)\s+(?:pagomovil|transferencia|efectivo|zelle|binance|usdt|biopago|punto|tarjeta|debito).*$/i,
+      ""
+    ).replace(/\s+(?:de|a|para)\s+(?:su|la|el|toda|todo)\s+(?:deuda|saldo|fiado|cuenta).*$/i, "").replace(/\s+(?:\$?\s*\d+(?:[.,]\d+)?).*$/i, "").replace(/\s+(?:de|a|para)\s*$/i, "").trim();
+    customerName = afterPrefix;
+  } else if (verbMatch && verbMatch.index !== void 0) {
+    customerName = textWithoutRef.slice(0, verbMatch.index).replace(/^(?:el\s+cliente|la\s+cliente|cliente)\s+/i, "").trim();
+  }
+  if (!customerName) return null;
+  return {
+    customerName,
+    ...amountUSD !== void 0 ? { amountUSD } : {},
+    ...amountBs !== void 0 ? { amountBs } : {},
+    isFullSettlement: isFullSettlement || amountUSD === void 0,
+    paymentMethod,
+    ...reference ? { reference } : {}
+  };
+}
 function hasWholesaleMessageHint(rawText) {
   const normClean = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
   return /\b(precio\s+(?:al\s+|de\s+)?mayor(?:ista)?|al\s+mayor|tarifa\s+(?:de\s+)?(?:revendedor|mayorista)|como\s+revendedor|para\s+revendedor)\b/i.test(
@@ -217773,6 +217914,9 @@ function detectMessageIntent(rawText) {
   }
   if (parseSetWholesalePriceCommand(rawText, 877.9) !== null) {
     return "set_wholesale_price";
+  }
+  if (parseDebtPaymentCommand(rawText, 877.9) !== null) {
+    return "debt_payment";
   }
   if (extractDebtQueryCustomer(rawText) !== null) {
     return "debt_query";
@@ -218173,6 +218317,183 @@ ${catalogSummary || "(Cat\xE1logo vac\xEDo)"}
   }
   return parseInventoryAddLocally(rawText, exchangeRate);
 }
+async function registerDebtPayment(params) {
+  const {
+    adminDb,
+    chatId,
+    chatIdStr,
+    orgId,
+    orgName,
+    rawText,
+    customers,
+    sales,
+    ledgerEntries,
+    exchangeRate,
+    senderLabel
+  } = params;
+  const cmd = parseDebtPaymentCommand(rawText, exchangeRate);
+  if (!cmd) {
+    await sendTelegramMessage(
+      chatId,
+      `\u26A0\uFE0F No pude identificar el cliente o monto del pago en: <i>"${escapeHtml(rawText)}"</i>.
+
+Ejemplos:
+\u2022 <i>Abono de Pedro $10 en efectivo</i>
+\u2022 <i>Mar\xEDa pag\xF3 500 bs de su fiado</i>
+\u2022 <i>Belkis Quintero pag\xF3 su deuda por pago m\xF3vil ref 2205</i>`
+    );
+    return { status: 200, body: { ok: false, intent: "debt_payment", reason: "invalid_command" } };
+  }
+  const matches = findMatchingCustomers(cmd.customerName, customers, sales, ledgerEntries);
+  if (matches.length === 0) {
+    const debtors = customers.filter((c) => Number(c.currentDebtUSD || 0) > 0).sort((a, b) => Number(b.currentDebtUSD || 0) - Number(a.currentDebtUSD || 0)).slice(0, 5);
+    let notFoundMsg = `\u{1F50D} No encontr\xE9 ning\xFAn cliente llamado <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>.`;
+    if (debtors.length > 0) {
+      const suggestions = debtors.map((d) => `\u2022 <b>${escapeHtml(d.name)}</b> \u2014 $${Number(d.currentDebtUSD || 0).toFixed(2)}`).join("\n");
+      notFoundMsg += `
+
+Clientes con saldo pendiente:
+${suggestions}`;
+    }
+    await sendTelegramMessage(chatId, notFoundMsg);
+    return { status: 200, body: { ok: false, intent: "debt_payment", matches: 0 } };
+  }
+  const top = matches[0];
+  const second = matches[1];
+  const isAmbiguous = Boolean(second && top.score < 95 && top.score - second.score < 15);
+  if (isAmbiguous) {
+    const listLines = matches.slice(0, 5).map((m2) => {
+      const usd = Number(m2.currentDebtUSD || 0);
+      const bsStr = Number((usd * exchangeRate).toFixed(2)).toLocaleString("es-VE", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      return `\u2022 <b>${escapeHtml(m2.name)}</b>: <b>$${usd.toFixed(2)}</b> (Bs. ${bsStr})`;
+    });
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F465} Encontr\xE9 varios clientes parecidos a <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>:
+${listLines.join("\n")}
+
+Indica el nombre completo para registrar el abono.`
+    );
+    return { status: 200, body: { ok: true, intent: "debt_payment", ambiguous: true, matches: matches.length } };
+  }
+  const prevDebtUSD = Number((top.currentDebtUSD || 0).toFixed(2));
+  if (prevDebtUSD <= 0) {
+    await sendTelegramMessage(
+      chatId,
+      `\u2705 <b>${escapeHtml(top.name)}</b> ya est\xE1 al d\xEDa en <b>${escapeHtml(orgName)}</b> (Saldo pendiente: <b>$0.00</b>).`
+    );
+    return { status: 200, body: { ok: true, intent: "debt_payment", alreadySettled: true, customerName: top.name } };
+  }
+  let paidUSD = 0;
+  let paidBs = 0;
+  if (cmd.isFullSettlement || cmd.amountUSD === void 0 && cmd.amountBs === void 0) {
+    paidUSD = prevDebtUSD;
+    paidBs = Number((paidUSD * exchangeRate).toFixed(2));
+  } else if (cmd.amountBs !== void 0) {
+    paidBs = Number(cmd.amountBs.toFixed(2));
+    paidUSD = Number((paidBs / exchangeRate).toFixed(2));
+  } else {
+    paidUSD = Number((cmd.amountUSD || 0).toFixed(2));
+    paidBs = Number((paidUSD * exchangeRate).toFixed(2));
+  }
+  if (paidUSD <= 0) {
+    await sendTelegramMessage(
+      chatId,
+      `\u26A0\uFE0F El monto del abono para <b>${escapeHtml(top.name)}</b> debe ser mayor a $0.00.`
+    );
+    return { status: 200, body: { ok: false, intent: "debt_payment", reason: "zero_amount" } };
+  }
+  const newDebtUSD = Math.max(0, Number((prevDebtUSD - paidUSD).toFixed(2)));
+  const newDebtBs = Number((newDebtUSD * exchangeRate).toFixed(2));
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const nowDate = /* @__PURE__ */ new Date();
+  const timeStr = nowDate.toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit" });
+  const batch = adminDb.batch();
+  let customerId = top.id;
+  if (top.hasCustomerDoc && customerId) {
+    batch.update(adminDb.collection("customers").doc(customerId), {
+      currentDebtUSD: newDebtUSD,
+      ...newDebtUSD <= 0 ? { status: "al_dia" } : {},
+      updatedAt: nowIso
+    });
+  } else {
+    customerId = `cust-${Date.now()}`;
+    batch.set(adminDb.collection("customers").doc(customerId), {
+      id: customerId,
+      organization_id: orgId,
+      name: top.name,
+      phone: "",
+      address: "Registrado v\xEDa Telegram",
+      creditLimitUSD: 100,
+      currentDebtUSD: newDebtUSD,
+      lastPurchaseDate: "Hoy",
+      status: newDebtUSD <= 0 ? "al_dia" : "aviso",
+      priceTier: "retail",
+      updatedAt: nowIso
+    });
+  }
+  const ledgerId = `led-${Date.now()}`;
+  const refLabel = cmd.reference || "Abono v\xEDa Telegram";
+  batch.set(adminDb.collection("ledger_entries").doc(ledgerId), {
+    id: ledgerId,
+    organization_id: orgId,
+    customerId,
+    customerName: top.name,
+    date: "Hoy",
+    time: timeStr,
+    type: "abono",
+    amountUSD: paidUSD,
+    amountBs: paidBs,
+    exchangeRate,
+    paymentMethod: cmd.paymentMethod,
+    reference: refLabel,
+    details: `Abono registrado v\xEDa Telegram (${cmd.paymentMethod}${cmd.reference ? ` \u2022 Ref: ${cmd.reference}` : ""}) \u2014 Por: ${senderLabel}`,
+    previousDebtUSD: prevDebtUSD,
+    newDebtUSD,
+    source: "telegram",
+    telegramChatId: chatIdStr
+  });
+  await batch.commit();
+  const paidBsStr = paidBs.toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const newDebtBsStr = newDebtBs.toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  let replyHtml = `\u{1F4B5} <b>${newDebtUSD <= 0 ? "Deuda saldada" : "Abono registrado"} en ${escapeHtml(orgName)}</b>
+\u{1F464} Cliente: <b>${escapeHtml(top.name)}</b>
+\u{1F4B0} Monto abonado: <b>$${paidUSD.toFixed(2)}</b> (Bs. ${paidBsStr})
+\u{1F4B3} M\xE9todo: <b>${escapeHtml(cmd.paymentMethod)}</b>`;
+  if (cmd.reference) {
+    replyHtml += `
+\u{1F522} Referencia: <code>${escapeHtml(cmd.reference)}</code>`;
+  }
+  replyHtml += `
+\u{1F4CA} Saldo anterior: $${prevDebtUSD.toFixed(2)} \u2192 <b>Saldo restante: $${newDebtUSD.toFixed(2)}</b> (Bs. ${newDebtBsStr})` + (newDebtUSD <= 0 ? " \u2705 <i>Al d\xEDa</i>" : "") + `
+\u{1F9FE} Registrado por: ${escapeHtml(senderLabel)}`;
+  await sendTelegramMessage(chatId, replyHtml);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      intent: "debt_payment",
+      orgId,
+      customerId,
+      customerName: top.name,
+      paidUSD,
+      paidBs,
+      previousDebtUSD: prevDebtUSD,
+      newDebtUSD,
+      paymentMethod: cmd.paymentMethod,
+      ...cmd.reference ? { reference: cmd.reference } : {}
+    }
+  };
+}
 async function handleTelegramWebhook(update, secretTokenHeader) {
   const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
   if (configuredSecret && secretTokenHeader !== configuredSecret) {
@@ -218294,10 +218615,10 @@ Escribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ej
     const orgId = orgDoc.id;
     const orgName = (orgDoc.data()?.nombre_negocio || "Mi Bodega").toString();
     const intent = detectMessageIntent(rawText);
-    const needsProducts = intent !== "debt_query" && intent !== "set_customer_tier";
-    const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "set_customer_tier";
-    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query";
-    const needsLedger = intent === "delete_ticket" || intent === "debt_query";
+    const needsProducts = intent !== "debt_query" && intent !== "debt_payment" && intent !== "set_customer_tier";
+    const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment" || intent === "set_customer_tier";
+    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment";
+    const needsLedger = intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment";
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
       needsProducts ? adminDb.collection("products").where("organization_id", "==", orgId).get() : Promise.resolve(null),
       adminDb.collection("settings").doc(orgId).get(),
@@ -218427,6 +218748,21 @@ ${restoredLines.join("\n")}`;
           restoredProductsCount: stockWorkingMap.size
         }
       };
+    }
+    if (intent === "debt_payment") {
+      return await registerDebtPayment({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        rawText,
+        customers,
+        sales,
+        ledgerEntries,
+        exchangeRate,
+        senderLabel
+      });
     }
     if (intent === "debt_query") {
       const customerQuery = extractDebtQueryCustomer(rawText) || rawText;

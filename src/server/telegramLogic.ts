@@ -1,4 +1,4 @@
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, Firestore } from 'firebase-admin/firestore';
 import { GoogleGenAI, Type } from '@google/genai';
 import { getAdminDb, isAdminSdkConfigured } from './firebaseAdmin.ts';
 import { processSaleWithGemini, ParseSaleResponse } from './parseSaleLogic.ts';
@@ -137,6 +137,7 @@ async function sendTelegramMessage(chatId: number | string, htmlText: string): P
 
 export type MessageIntent =
   | 'delete_ticket'
+  | 'debt_payment'
   | 'debt_query'
   | 'set_customer_tier'
   | 'set_wholesale_price'
@@ -144,6 +145,213 @@ export type MessageIntent =
   | 'stock_query'
   | 'inventory_add'
   | 'sale';
+
+export function parseLocalizedNumber(rawNum: string): number {
+  const s = (rawNum || '').replace(/\s+/g, '');
+  if (!s) return NaN;
+
+  const hasComma = s.includes(',');
+  const hasDot = s.includes('.');
+
+  if (hasComma && hasDot) {
+    // Whichever separator appears last is the decimal separator (e.g. "26.864,55" vs "26,864.55")
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      return Number(s.replace(/\./g, '').replace(',', '.'));
+    }
+    return Number(s.replace(/,/g, ''));
+  }
+
+  if (hasComma) {
+    if (/^\d{1,3}(?:,\d{3})+$/.test(s)) {
+      return Number(s.replace(/,/g, ''));
+    }
+    return Number(s.replace(',', '.'));
+  }
+
+  if (hasDot) {
+    // Multiple dots like "1.200.000" -> thousands separators
+    if ((s.match(/\./g) || []).length > 1) {
+      return Number(s.replace(/\./g, ''));
+    }
+    return Number(s);
+  }
+
+  return Number(s);
+}
+
+export interface ParsedDebtPayment {
+  customerName: string;
+  amountUSD?: number;
+  amountBs?: number;
+  isFullSettlement: boolean;
+  paymentMethod: string;
+  reference?: string;
+}
+
+export function parseDebtPaymentCommand(
+  rawText: string,
+  exchangeRate: number
+): ParsedDebtPayment | null {
+  const norm = normalizeStr(rawText);
+  if (!norm) return null;
+
+  const normClean = norm.replace(/[¿?!¡:]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Never catch ticket deletion, stock addition, or product sales
+  if (extractTicketNumber(rawText) !== null) return null;
+  if (/^(?:agregar|cargar|subir|sumar|anadir|meter|ingresar|reponer|llegaron|llego|recibi|entrada)\b/.test(normClean)) {
+    return null;
+  }
+  if (/\b(vendi|vende|venta|compro|compre|fiao|fiado\s+a)\b/.test(normClean)) {
+    return null;
+  }
+  if (/^(?:cuanto|cuantos|cuanta|cuantas|que|cual|cuales|consulta|consultar|ver|dime|muestrame|revisar)\b/.test(normClean)) {
+    return null;
+  }
+
+  // Distinguish "pago móvil" (payment method) from the verb "pagó" / "pago"
+  const normVerbScan = normClean.replace(/\bpago\s+movil\b/g, 'pagomovil');
+
+  const hasPrefixPaymentNoun =
+    /^(?:(?:registrar|anotar)\s+(?:un\s+)?)?(?:abono|pago)\s+(?:(?:de|a|para)\s+|(?:de\s+(?:la|su)\s+)?(?:deuda|saldo|fiado|cuenta)\s+)/i.test(
+      normVerbScan
+    );
+  const hasPaymentVerb =
+    /\b(?:pago|pagado|abono|abona|abonado|cancelo|cancela|cancelado|liquido|liquida|salda)\b/.test(
+      normVerbScan
+    ) || /\bsaldo\s+(?:su|la|el|toda|todo)\s+(?:deuda|saldo|fiado|cuenta)\b/.test(normVerbScan);
+
+  if (!hasPrefixPaymentNoun && !hasPaymentVerb) {
+    return null;
+  }
+
+  // 1. Extract reference first so ref numbers aren't parsed as amounts
+  let reference: string | undefined;
+  let textWithoutRef = normVerbScan;
+  const refMatch = textWithoutRef.match(
+    /\b(?:referencia|ref\.?|nro\.?|numero|comprobante)\s*(?:#|:|n°|no\.?)?\s*([a-z0-9-]{2,24})\b/i
+  );
+  if (refMatch?.[1]) {
+    reference = refMatch[1].toUpperCase();
+    textWithoutRef =
+      textWithoutRef.slice(0, refMatch.index) +
+      ' ' +
+      textWithoutRef.slice((refMatch.index || 0) + refMatch[0].length);
+    textWithoutRef = textWithoutRef.replace(/\s+/g, ' ').trim();
+  }
+
+  // 2. Extract amount (USD or Bs)
+  let amountUSD: number | undefined;
+  let amountBs: number | undefined;
+
+  const usdMatch = textWithoutRef.match(
+    /(?:\$\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)|(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(?:\$|usd|dolares|dolar)\b)/i
+  );
+  const bsMatch = textWithoutRef.match(
+    /(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(?:bs\.?|bolivares|bolivar)\b/i
+  );
+
+  if (bsMatch?.[1]) {
+    const valBs = parseLocalizedNumber(bsMatch[1]);
+    if (valBs > 0) {
+      amountBs = Number(valBs.toFixed(2));
+      amountUSD = Number((valBs / exchangeRate).toFixed(2));
+    }
+  } else if (usdMatch) {
+    const rawUsd = usdMatch[1] || usdMatch[2] || '';
+    const valUsd = parseLocalizedNumber(rawUsd);
+    if (valUsd > 0) {
+      amountUSD = Number(valUsd.toFixed(2));
+      amountBs = Number((valUsd * exchangeRate).toFixed(2));
+    }
+  } else {
+    // Fallback: plain number after payment/customer e.g. "abono de pedro 10 en efectivo"
+    const plainNumMatch = textWithoutRef.match(
+      /(?:^|\s)(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?=\s*(?:$|en\b|por\b|de\s+(?:su|la)\b))/i
+    );
+    if (plainNumMatch?.[1]) {
+      const val = parseLocalizedNumber(plainNumMatch[1]);
+      if (val > 0) {
+        amountUSD = Number(val.toFixed(2));
+        amountBs = Number((val * exchangeRate).toFixed(2));
+      }
+    }
+  }
+
+  // 3. Detect payment method
+  let paymentMethod = 'Efectivo';
+  if (/\b(?:pagomovil|pago\s*movil)\b/i.test(normVerbScan)) {
+    paymentMethod = 'Pago Móvil';
+  } else if (/\b(?:transferencia|transf)\b/i.test(normVerbScan)) {
+    paymentMethod = 'Transferencia';
+  } else if (/\bzelle\b/i.test(normVerbScan)) {
+    paymentMethod = 'Zelle';
+  } else if (/\b(?:binance|usdt)\b/i.test(normVerbScan)) {
+    paymentMethod = 'Binance / USDT';
+  } else if (/\b(?:biopago)\b/i.test(normVerbScan)) {
+    paymentMethod = 'Biopago';
+  } else if (/\b(?:punto|tarjeta|debito)\b/i.test(normVerbScan)) {
+    paymentMethod = 'Punto de Venta';
+  } else if (/\befectivo\b/i.test(normVerbScan)) {
+    paymentMethod = amountBs !== undefined && !usdMatch ? 'Efectivo Bs' : 'Efectivo $';
+  }
+
+  const isFullSettlement =
+    amountUSD === undefined &&
+    /\b(?:su\s+deuda|la\s+deuda|toda\s+la\s+deuda|toda\s+su\s+deuda|su\s+saldo|el\s+saldo|todo\s+el\s+saldo|su\s+cuenta|la\s+cuenta|su\s+fiado|todo|completo|total)\b/i.test(
+      normVerbScan
+    );
+
+  // If neither an amount nor a full-settlement phrase was provided, require a clear debt noun
+  if (
+    amountUSD === undefined &&
+    !isFullSettlement &&
+    !/\b(?:deuda|saldo|fiado|cuenta|abono)\b/i.test(normVerbScan)
+  ) {
+    return null;
+  }
+
+  // 4. Extract customer name cleanly
+  let customerName = '';
+  const verbMatch = textWithoutRef.match(
+    /\b(?:pago|pagado|abono|abona|abonado|cancelo|cancela|cancelado|liquido|liquida|salda|saldo(?=\s+(?:su|la|el|toda|todo)\s+(?:deuda|saldo|fiado|cuenta)))\b/i
+  );
+
+  if (hasPrefixPaymentNoun) {
+    let afterPrefix = textWithoutRef
+      .replace(
+        /^(?:(?:registrar|anotar)\s+(?:un\s+)?)?(?:abono|pago)\s+(?:(?:de|a|para)\s+(?:su\s+|la\s+)?(?:deuda|saldo|fiado|cuenta)\s+)?(?:de|del|a|para)\s+/i,
+        ''
+      )
+      .trim();
+    afterPrefix = afterPrefix
+      .replace(
+        /\s+(?:por|en)\s+(?:pagomovil|transferencia|efectivo|zelle|binance|usdt|biopago|punto|tarjeta|debito).*$/i,
+        ''
+      )
+      .replace(/\s+(?:de|a|para)\s+(?:su|la|el|toda|todo)\s+(?:deuda|saldo|fiado|cuenta).*$/i, '')
+      .replace(/\s+(?:\$?\s*\d+(?:[.,]\d+)?).*$/i, '')
+      .replace(/\s+(?:de|a|para)\s*$/i, '')
+      .trim();
+    customerName = afterPrefix;
+  } else if (verbMatch && verbMatch.index !== undefined) {
+    customerName = textWithoutRef
+      .slice(0, verbMatch.index)
+      .replace(/^(?:el\s+cliente|la\s+cliente|cliente)\s+/i, '')
+      .trim();
+  }
+
+  if (!customerName) return null;
+
+  return {
+    customerName,
+    ...(amountUSD !== undefined ? { amountUSD } : {}),
+    ...(amountBs !== undefined ? { amountBs } : {}),
+    isFullSettlement: isFullSettlement || amountUSD === undefined,
+    paymentMethod,
+    ...(reference ? { reference } : {}),
+  };
+}
 
 export function hasWholesaleMessageHint(rawText: string): boolean {
   const normClean = normalizeStr(rawText).replace(/[¿?!¡.,:]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -366,6 +574,10 @@ export function detectMessageIntent(rawText: string): MessageIntent {
 
   if (parseSetWholesalePriceCommand(rawText, 877.9) !== null) {
     return 'set_wholesale_price';
+  }
+
+  if (parseDebtPaymentCommand(rawText, 877.9) !== null) {
+    return 'debt_payment';
   }
 
   if (extractDebtQueryCustomer(rawText) !== null) {
@@ -930,6 +1142,216 @@ ${catalogSummary || '(Catálogo vacío)'}
 }
 
 // ---------------------------------------------------------------------------
+// REGISTRAR ABONO / PAGO DE DEUDA POR CLIENTE
+// ---------------------------------------------------------------------------
+
+export async function registerDebtPayment(params: {
+  adminDb: Firestore;
+  chatId: number | string;
+  chatIdStr: string;
+  orgId: string;
+  orgName: string;
+  rawText: string;
+  customers: any[];
+  sales: any[];
+  ledgerEntries: any[];
+  exchangeRate: number;
+  senderLabel: string;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const {
+    adminDb,
+    chatId,
+    chatIdStr,
+    orgId,
+    orgName,
+    rawText,
+    customers,
+    sales,
+    ledgerEntries,
+    exchangeRate,
+    senderLabel,
+  } = params;
+
+  const cmd = parseDebtPaymentCommand(rawText, exchangeRate);
+  if (!cmd) {
+    await sendTelegramMessage(
+      chatId,
+      `⚠️ No pude identificar el cliente o monto del pago en: <i>"${escapeHtml(rawText)}"</i>.\n\nEjemplos:\n• <i>Abono de Pedro $10 en efectivo</i>\n• <i>María pagó 500 bs de su fiado</i>\n• <i>Belkis Quintero pagó su deuda por pago móvil ref 2205</i>`
+    );
+    return { status: 200, body: { ok: false, intent: 'debt_payment', reason: 'invalid_command' } };
+  }
+
+  const matches = findMatchingCustomers(cmd.customerName, customers, sales, ledgerEntries);
+
+  if (matches.length === 0) {
+    const debtors = customers
+      .filter((c) => Number(c.currentDebtUSD || 0) > 0)
+      .sort((a, b) => Number(b.currentDebtUSD || 0) - Number(a.currentDebtUSD || 0))
+      .slice(0, 5);
+
+    let notFoundMsg = `🔍 No encontré ningún cliente llamado <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>.`;
+    if (debtors.length > 0) {
+      const suggestions = debtors
+        .map((d) => `• <b>${escapeHtml(d.name)}</b> — $${Number(d.currentDebtUSD || 0).toFixed(2)}`)
+        .join('\n');
+      notFoundMsg += `\n\nClientes con saldo pendiente:\n${suggestions}`;
+    }
+    await sendTelegramMessage(chatId, notFoundMsg);
+    return { status: 200, body: { ok: false, intent: 'debt_payment', matches: 0 } };
+  }
+
+  const top = matches[0];
+  const second = matches[1];
+  const isAmbiguous = Boolean(second && top.score < 95 && top.score - second.score < 15);
+
+  if (isAmbiguous) {
+    const listLines = matches.slice(0, 5).map((m) => {
+      const usd = Number(m.currentDebtUSD || 0);
+      const bsStr = Number((usd * exchangeRate).toFixed(2)).toLocaleString('es-VE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+      return `• <b>${escapeHtml(m.name)}</b>: <b>$${usd.toFixed(2)}</b> (Bs. ${bsStr})`;
+    });
+    await sendTelegramMessage(
+      chatId,
+      `👥 Encontré varios clientes parecidos a <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>:\n${listLines.join('\n')}\n\nIndica el nombre completo para registrar el abono.`
+    );
+    return { status: 200, body: { ok: true, intent: 'debt_payment', ambiguous: true, matches: matches.length } };
+  }
+
+  const prevDebtUSD = Number((top.currentDebtUSD || 0).toFixed(2));
+  if (prevDebtUSD <= 0) {
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>${escapeHtml(top.name)}</b> ya está al día en <b>${escapeHtml(orgName)}</b> (Saldo pendiente: <b>$0.00</b>).`
+    );
+    return { status: 200, body: { ok: true, intent: 'debt_payment', alreadySettled: true, customerName: top.name } };
+  }
+
+  let paidUSD = 0;
+  let paidBs = 0;
+
+  if (cmd.isFullSettlement || (cmd.amountUSD === undefined && cmd.amountBs === undefined)) {
+    paidUSD = prevDebtUSD;
+    paidBs = Number((paidUSD * exchangeRate).toFixed(2));
+  } else if (cmd.amountBs !== undefined) {
+    paidBs = Number(cmd.amountBs.toFixed(2));
+    paidUSD = Number((paidBs / exchangeRate).toFixed(2));
+  } else {
+    paidUSD = Number((cmd.amountUSD || 0).toFixed(2));
+    paidBs = Number((paidUSD * exchangeRate).toFixed(2));
+  }
+
+  if (paidUSD <= 0) {
+    await sendTelegramMessage(
+      chatId,
+      `⚠️ El monto del abono para <b>${escapeHtml(top.name)}</b> debe ser mayor a $0.00.`
+    );
+    return { status: 200, body: { ok: false, intent: 'debt_payment', reason: 'zero_amount' } };
+  }
+
+  const newDebtUSD = Math.max(0, Number((prevDebtUSD - paidUSD).toFixed(2)));
+  const newDebtBs = Number((newDebtUSD * exchangeRate).toFixed(2));
+  const nowIso = new Date().toISOString();
+  const nowDate = new Date();
+  const timeStr = nowDate.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' });
+
+  const batch = adminDb.batch();
+  let customerId = top.id;
+
+  if (top.hasCustomerDoc && customerId) {
+    batch.update(adminDb.collection('customers').doc(customerId), {
+      currentDebtUSD: newDebtUSD,
+      ...(newDebtUSD <= 0 ? { status: 'al_dia' } : {}),
+      updatedAt: nowIso,
+    });
+  } else {
+    customerId = `cust-${Date.now()}`;
+    batch.set(adminDb.collection('customers').doc(customerId), {
+      id: customerId,
+      organization_id: orgId,
+      name: top.name,
+      phone: '',
+      address: 'Registrado vía Telegram',
+      creditLimitUSD: 100,
+      currentDebtUSD: newDebtUSD,
+      lastPurchaseDate: 'Hoy',
+      status: newDebtUSD <= 0 ? 'al_dia' : 'aviso',
+      priceTier: 'retail',
+      updatedAt: nowIso,
+    });
+  }
+
+  const ledgerId = `led-${Date.now()}`;
+  const refLabel = cmd.reference || 'Abono vía Telegram';
+  batch.set(adminDb.collection('ledger_entries').doc(ledgerId), {
+    id: ledgerId,
+    organization_id: orgId,
+    customerId,
+    customerName: top.name,
+    date: 'Hoy',
+    time: timeStr,
+    type: 'abono',
+    amountUSD: paidUSD,
+    amountBs: paidBs,
+    exchangeRate,
+    paymentMethod: cmd.paymentMethod,
+    reference: refLabel,
+    details: `Abono registrado vía Telegram (${cmd.paymentMethod}${cmd.reference ? ` • Ref: ${cmd.reference}` : ''}) — Por: ${senderLabel}`,
+    previousDebtUSD: prevDebtUSD,
+    newDebtUSD,
+    source: 'telegram',
+    telegramChatId: chatIdStr,
+  });
+
+  await batch.commit();
+
+  const paidBsStr = paidBs.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const newDebtBsStr = newDebtBs.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  let replyHtml =
+    `💵 <b>${newDebtUSD <= 0 ? 'Deuda saldada' : 'Abono registrado'} en ${escapeHtml(orgName)}</b>\n` +
+    `👤 Cliente: <b>${escapeHtml(top.name)}</b>\n` +
+    `💰 Monto abonado: <b>$${paidUSD.toFixed(2)}</b> (Bs. ${paidBsStr})\n` +
+    `💳 Método: <b>${escapeHtml(cmd.paymentMethod)}</b>`;
+
+  if (cmd.reference) {
+    replyHtml += `\n🔢 Referencia: <code>${escapeHtml(cmd.reference)}</code>`;
+  }
+
+  replyHtml +=
+    `\n📊 Saldo anterior: $${prevDebtUSD.toFixed(2)} → <b>Saldo restante: $${newDebtUSD.toFixed(2)}</b> (Bs. ${newDebtBsStr})` +
+    (newDebtUSD <= 0 ? ' ✅ <i>Al día</i>' : '') +
+    `\n🧾 Registrado por: ${escapeHtml(senderLabel)}`;
+
+  await sendTelegramMessage(chatId, replyHtml);
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      intent: 'debt_payment',
+      orgId,
+      customerId,
+      customerName: top.name,
+      paidUSD,
+      paidBs,
+      previousDebtUSD: prevDebtUSD,
+      newDebtUSD,
+      paymentMethod: cmd.paymentMethod,
+      ...(cmd.reference ? { reference: cmd.reference } : {}),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // MAIN TELEGRAM WEBHOOK HANDLER
 // ---------------------------------------------------------------------------
 
@@ -1082,14 +1504,21 @@ export async function handleTelegramWebhook(
     const orgName = (orgDoc.data()?.nombre_negocio || 'Mi Bodega').toString();
 
     const intent = detectMessageIntent(rawText);
-    const needsProducts = intent !== 'debt_query' && intent !== 'set_customer_tier';
+    const needsProducts =
+      intent !== 'debt_query' && intent !== 'debt_payment' && intent !== 'set_customer_tier';
     const needsCustomers =
       intent === 'sale' ||
       intent === 'delete_ticket' ||
       intent === 'debt_query' ||
+      intent === 'debt_payment' ||
       intent === 'set_customer_tier';
-    const needsSales = intent === 'sale' || intent === 'delete_ticket' || intent === 'debt_query';
-    const needsLedger = intent === 'delete_ticket' || intent === 'debt_query';
+    const needsSales =
+      intent === 'sale' ||
+      intent === 'delete_ticket' ||
+      intent === 'debt_query' ||
+      intent === 'debt_payment';
+    const needsLedger =
+      intent === 'delete_ticket' || intent === 'debt_query' || intent === 'debt_payment';
 
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
       needsProducts
@@ -1250,6 +1679,25 @@ export async function handleTelegramWebhook(
           restoredProductsCount: stockWorkingMap.size,
         },
       };
+    }
+
+    // -----------------------------------------------------------------------
+    // 2.25 REGISTRAR PAGO / ABONO DE DEUDA POR CLIENTE ("Belkis pagó su deuda...")
+    // -----------------------------------------------------------------------
+    if (intent === 'debt_payment') {
+      return await registerDebtPayment({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        rawText,
+        customers,
+        sales,
+        ledgerEntries,
+        exchangeRate,
+        senderLabel,
+      });
     }
 
     // -----------------------------------------------------------------------
