@@ -217899,6 +217899,36 @@ function extractDebtQueryCustomer(rawText) {
   }
   return null;
 }
+function isDebtSummaryQuery(rawText) {
+  const normClean = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normClean) return false;
+  if (/\b(vendi|vende|venta|compro|compre|fiao|fiado\s+a|anota|anotale|anotarle|llevo|pago|pagado|abono|abona|cancelo|cancela|liquido|agregar|cargar|subir|sumar|ingresar|reponer|llegaron|elimina|eliminar|borra|borrar|anula|anular)\b/.test(
+    normClean
+  )) {
+    return false;
+  }
+  if (/^(?:las\s+|todas\s+las\s+)?(?:deudas|deudores|fiados|cuentas\s+por\s+cobrar)(?:\s+(?:activas?|activos?|pendientes?|generales?|actuales?|totales?))?$/.test(
+    normClean
+  )) {
+    return true;
+  }
+  if (/^(?:ver|mostrar|muestrame|dame|dime|consultar?|hazme\s+(?:una\s+)?consulta\s+(?:de\s+|a\s+|sobre\s+)?|revisar?|cuales?\s+son|que\s+es\s+lo\s+que)\s+(?:(?:todas?\s+)?(?:las|los|mis)\s+)?(?:deudas|deudores|fiados|cuentas\s+por\s+cobrar|cuentas\s+pendientes)(?:\s+(?:activas?|activos?|pendientes?|totales?))?$/.test(
+    normClean
+  )) {
+    return true;
+  }
+  if (/^(?:listado|lista|resumen|reporte|total|consulta)\s+(?:de\s+)?(?:(?:las|los|mis)\s+)?(?:deudas|deudores|fiados|cuentas\s+por\s+cobrar|cuentas\s+pendientes)(?:\s+(?:activas?|activos?|pendientes?))?$/.test(
+    normClean
+  )) {
+    return true;
+  }
+  if (/^(?:quienes?\s+(?:me\s+|nos\s+)?deben|quien\s+(?:me\s+|nos\s+)?debe|quienes?\s+tienen\s+deudas?|que\s+(?:me|nos)\s+deben|que\s+(?:he|hemos|se\s+ha)\s+fiado|que\s+fiados\s+(?:tengo|hay|tenemos)|cuanto\s+(?:me\s+|nos\s+)?deben(?:\s+en\s+total)?|que\s+clientes\s+deben)$/.test(
+    normClean
+  )) {
+    return true;
+  }
+  return false;
+}
 function detectMessageIntent(rawText) {
   if (extractTicketNumber(rawText) !== null) {
     return "delete_ticket";
@@ -217917,6 +217947,9 @@ function detectMessageIntent(rawText) {
   }
   if (parseDebtPaymentCommand(rawText, 877.9) !== null) {
     return "debt_payment";
+  }
+  if (isDebtSummaryQuery(rawText)) {
+    return "debt_summary";
   }
   if (extractDebtQueryCustomer(rawText) !== null) {
     return "debt_query";
@@ -218135,6 +218168,122 @@ ${shownLines.join("\n")}`;
     msg += `
 \u{1F4B5} Abonos previos aplicados: <b>-$${totalAbonos.toFixed(2)}</b>`;
   }
+  return msg;
+}
+function formatAllDebtsMessage(orgName, customers, sales, exchangeRate) {
+  const customerById = /* @__PURE__ */ new Map();
+  const customerByNormName = /* @__PURE__ */ new Map();
+  for (const c of customers) {
+    if (c.id) customerById.set(c.id, c);
+    const nName = normalizeCustomerName(String(c.name || ""));
+    if (nName) customerByNormName.set(nName, c);
+    const nAlias = normalizeCustomerName(String(c.alias || ""));
+    if (nAlias) customerByNormName.set(nAlias, c);
+  }
+  const findCustomerForSale = (s2) => {
+    if (s2.customerId && customerById.has(s2.customerId)) {
+      return customerById.get(s2.customerId);
+    }
+    const nName = normalizeCustomerName(String(s2.customerName || ""));
+    return nName ? customerByNormName.get(nName) : void 0;
+  };
+  const fiadoSalesByCustomerKey = /* @__PURE__ */ new Map();
+  const orphanFiadoSales = [];
+  for (const s2 of sales) {
+    if (s2.paymentMethod !== "fiado" && s2.status !== "fiado") continue;
+    if (s2.status === "saldada") continue;
+    const owner = findCustomerForSale(s2);
+    if (owner) {
+      const ownerDebt = Number(owner.currentDebtUSD || 0);
+      if (ownerDebt <= 5e-3) continue;
+      const list = fiadoSalesByCustomerKey.get(owner.id) || [];
+      list.push(s2);
+      fiadoSalesByCustomerKey.set(owner.id, list);
+    } else {
+      const saleUSD = Number(s2.totalUSD || 0);
+      if (saleUSD > 5e-3) {
+        orphanFiadoSales.push(s2);
+      }
+    }
+  }
+  const entries = [];
+  for (const c of customers) {
+    const debt = Number(c.currentDebtUSD || 0);
+    if (debt <= 5e-3) continue;
+    const custSales = (fiadoSalesByCustomerKey.get(c.id) || []).sort(
+      (a, b) => Number(b.ticketNumber || 0) - Number(a.ticketNumber || 0)
+    );
+    let remaining = Number(debt.toFixed(2));
+    for (const s2 of custSales) {
+      if (remaining <= 5e-3) break;
+      const tAmount = Number(s2.totalUSD || 0);
+      const pending = tAmount > 0 ? Math.min(tAmount, remaining) : remaining;
+      if (pending > 5e-3) {
+        entries.push({
+          ticketNumber: Number(s2.ticketNumber || 0),
+          customerName: String(c.name || s2.customerName || "Cliente"),
+          amountUSD: Number(pending.toFixed(2)),
+          sortChrono: String(s2.createdAt || s2.date || "")
+        });
+        remaining = Number((remaining - pending).toFixed(2));
+      }
+    }
+    if (remaining > 5e-3) {
+      entries.push({
+        ticketNumber: 0,
+        customerName: String(c.name || "Cliente"),
+        amountUSD: Number(remaining.toFixed(2)),
+        sortChrono: String(c.updatedAt || c.lastPurchaseDate || "")
+      });
+    }
+  }
+  for (const s2 of orphanFiadoSales) {
+    entries.push({
+      ticketNumber: Number(s2.ticketNumber || 0),
+      customerName: String(s2.customerName || "Cliente Fiado"),
+      amountUSD: Number(Number(s2.totalUSD || 0).toFixed(2)),
+      sortChrono: String(s2.createdAt || s2.date || "")
+    });
+  }
+  const totalUSD = Number(entries.reduce((sum, e2) => sum + e2.amountUSD, 0).toFixed(2));
+  if (entries.length === 0 || totalUSD <= 5e-3) {
+    return `\u2705 <b>No hay deudas pendientes</b> en <b>${escapeHtml(orgName)}</b>. \xA1Todos los clientes est\xE1n al d\xEDa!`;
+  }
+  entries.sort((a, b) => {
+    const aHas = a.ticketNumber > 0;
+    const bHas = b.ticketNumber > 0;
+    if (aHas && bHas) return a.ticketNumber - b.ticketNumber;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    const chronoCmp = a.sortChrono.localeCompare(b.sortChrono);
+    if (chronoCmp !== 0) return chronoCmp;
+    return a.customerName.localeCompare(b.customerName, "es", { sensitivity: "base" });
+  });
+  const displayLimit = 45;
+  const shown = entries.slice(0, displayLimit);
+  const lines = shown.map((e2) => {
+    const amtBsStr = Number((e2.amountUSD * exchangeRate).toFixed(2)).toLocaleString("es-VE", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    const label = e2.ticketNumber > 0 ? `Ticket #${e2.ticketNumber}` : "Saldo en cuenta";
+    return `\u2022 <b>${label}</b> \u2014 <b>${escapeHtml(e2.customerName)}</b>: $${e2.amountUSD.toFixed(2)} (Bs. ${amtBsStr})`;
+  });
+  const totalBsStr = Number((totalUSD * exchangeRate).toFixed(2)).toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const activeDebtorCount = new Set(entries.map((e2) => normalizeCustomerName(e2.customerName))).size;
+  const activeTicketCount = entries.filter((e2) => e2.ticketNumber > 0).length;
+  let msg = `\u{1F4D2} <b>Deudas pendientes \u2014 ${escapeHtml(orgName)}</b>
+${lines.join("\n")}`;
+  if (entries.length > displayLimit) {
+    msg += `
+<i>...y ${entries.length - displayLimit} registros m\xE1s.</i>`;
+  }
+  msg += `
+
+\u{1F4CA} <b>Total general por cobrar:</b> <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsStr})
+\u{1F9FE} ${activeTicketCount} ticket(s) activo(s) \u2022 ${activeDebtorCount} deudor(es)`;
   return msg;
 }
 function formatInventorySummaryMessage(orgName, products, exchangeRate) {
@@ -218615,9 +218764,9 @@ Escribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ej
     const orgId = orgDoc.id;
     const orgName = (orgDoc.data()?.nombre_negocio || "Mi Bodega").toString();
     const intent = detectMessageIntent(rawText);
-    const needsProducts = intent !== "debt_query" && intent !== "debt_payment" && intent !== "set_customer_tier";
-    const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment" || intent === "set_customer_tier";
-    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment";
+    const needsProducts = intent !== "debt_query" && intent !== "debt_summary" && intent !== "debt_payment" && intent !== "set_customer_tier";
+    const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "set_customer_tier";
+    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment";
     const needsLedger = intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment";
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
       needsProducts ? adminDb.collection("products").where("organization_id", "==", orgId).get() : Promise.resolve(null),
@@ -218763,6 +218912,14 @@ ${restoredLines.join("\n")}`;
         exchangeRate,
         senderLabel
       });
+    }
+    if (intent === "debt_summary") {
+      const summaryHtml = formatAllDebtsMessage(orgName, customers, sales, exchangeRate);
+      await sendTelegramMessage(chatId, summaryHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: "debt_summary", orgId }
+      };
     }
     if (intent === "debt_query") {
       const customerQuery = extractDebtQueryCustomer(rawText) || rawText;
