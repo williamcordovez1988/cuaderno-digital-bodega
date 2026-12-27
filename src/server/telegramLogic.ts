@@ -184,6 +184,9 @@ async function downloadTelegramFileAsBase64(
 // ---------------------------------------------------------------------------
 
 export type MessageIntent =
+  | 'help'
+  | 'set_pago_movil'
+  | 'resend_ticket'
   | 'delete_ticket'
   | 'cash_close'
   | 'debt_payment'
@@ -195,6 +198,97 @@ export type MessageIntent =
   | 'stock_query'
   | 'inventory_add'
   | 'sale';
+
+export function isHelpCommand(rawText: string): boolean {
+  const normClean = normalizeStr(rawText)
+    .replace(/[¿?!¡.,:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normClean) return false;
+  return /^(?:\/?help|ayuda|menu(?:\s+de\s+ayuda)?|comandos?|que\s+puedes\s+hacer|en\s+que\s+me\s+puedes\s+ayudar|que\s+haces|como\s+funciona(?:\s+el\s+bot)?|instrucciones|guia)$/i.test(
+    normClean
+  );
+}
+
+export function parseResendTicketCommand(rawText: string): number | null {
+  if (extractTicketNumber(rawText) !== null) return null;
+  const normClean = normalizeStr(rawText)
+    .replace(/[¿?!¡.,:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normClean) return null;
+
+  const match = normClean.match(
+    /^(?:(?:reenviar|reenvia|enviar|sacar|ver|mostrar|muestrame|dame|consultar?|imprimir)\s+(?:el\s+|la\s+)?)?(?:nota\s+de\s+pedido(?:\s+(?:del?\s+)?ticket)?|nota(?:\s+del?\s+ticket)?|comprobante(?:\s+del?\s+ticket)?|factura(?:cion)?(?:\s+del?\s+ticket)?|ticket)\s*(?:numero|nro|num|no\.?|n°)?\s*#?\s*(\d+)$/i
+  );
+  if (!match?.[1]) return null;
+  const num = Number(match[1]);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+export interface PagoMovilCommand {
+  action: 'view' | 'set';
+  bank?: string;
+  phone?: string;
+  ci?: string;
+  holder?: string;
+}
+
+export function parseSetPagoMovilCommand(rawText: string): PagoMovilCommand | null {
+  const trimmed = (rawText || '').trim();
+  const norm = normalizeStr(trimmed);
+  if (!norm) return null;
+
+  const normClean = norm.replace(/[¿?!¡.,:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (/^(?:ver|mostrar|consultar?|cual\s+es|datos\s+de|mi)?\s*pago\s+movil$/i.test(normClean)) {
+    return { action: 'view' };
+  }
+
+  const configPrefix = trimmed.match(
+    /^(?:(?:configurar|guardar|actualizar|establecer|registrar|cambiar|poner)\s+(?:(?:los\s+)?datos\s+(?:de|del)\s+)?)?pago\s*m[oó]vil\s*[:\-]\s*(.+)$/is
+  ) ||
+    trimmed.match(
+      /^(?:configurar|guardar|actualizar|establecer|registrar|cambiar|poner)\s+(?:(?:los\s+)?datos\s+(?:de|del)\s+)?pago\s*m[oó]vil\s+(.+)$/is
+    );
+
+  if (!configPrefix?.[1]) return null;
+
+  const payload = configPrefix[1].trim();
+  // Try delimiter split first (comma, pipe, semicolon, newline)
+  const parts = payload
+    .split(/[,\|\n;]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length >= 3) {
+    return {
+      action: 'set',
+      bank: parts[0],
+      phone: parts[1],
+      ci: parts[2],
+      ...(parts[3] ? { holder: parts.slice(3).join(' ') } : {}),
+    };
+  }
+
+  // Fallback token extraction for space-separated input
+  const phoneMatch = payload.match(/(?:\+?58[-\s]?)?0?4\d{2}[-\s]?\d{7}\b/);
+  const ciMatch = payload.match(/\b[VvEeJjGg]-?\d{6,10}(?:-\d)?\b/);
+
+  let remaining = payload;
+  const phone = phoneMatch?.[0]?.trim() || '';
+  const ci = ciMatch?.[0]?.trim().toUpperCase() || '';
+  if (phone) remaining = remaining.replace(phoneMatch![0], ' ');
+  if (ciMatch) remaining = remaining.replace(ciMatch[0], ' ');
+  remaining = remaining.replace(/\s+/g, ' ').trim();
+
+  if (!phone && !ci && !remaining) return null;
+  return {
+    action: 'set',
+    bank: remaining || 'Banco',
+    phone,
+    ci,
+  };
+}
 
 export type CashClosePeriod = 'daily' | 'weekly' | 'monthly';
 
@@ -697,8 +791,20 @@ export function isDebtSummaryQuery(rawText: string): boolean {
 }
 
 export function detectMessageIntent(rawText: string): MessageIntent {
+  if (isHelpCommand(rawText)) {
+    return 'help';
+  }
+
   if (extractTicketNumber(rawText) !== null) {
     return 'delete_ticket';
+  }
+
+  if (parseResendTicketCommand(rawText) !== null) {
+    return 'resend_ticket';
+  }
+
+  if (parseSetPagoMovilCommand(rawText) !== null) {
+    return 'set_pago_movil';
   }
 
   const norm = normalizeStr(rawText);
@@ -1508,6 +1614,125 @@ export function formatCashCloseMessage(
     `${abonosLines}\n\n` +
     `📈 Total facturado: $${totalBilledUSD.toFixed(2)} (Bs. ${fmtBs(totalBilledBs)})\n` +
     `💰 <b>Total estimado en caja / cobranza:</b> <b>$${totalCollectedUSD.toFixed(2)}</b> (Bs. ${fmtBs(totalCollectedBs)})`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// NOTA REENVIABLE PARA REVENDEDORES + DATOS DE PAGO MÓVIL + MENÚ DE AYUDA
+// ---------------------------------------------------------------------------
+
+export interface PagoMovilInfo {
+  bank: string;
+  phone: string;
+  ci: string;
+  holder: string;
+}
+
+export function resolvePagoMovilData(settings: any): PagoMovilInfo {
+  return {
+    bank: String(settings?.pagoMovil?.bank || settings?.pagoMovilBank || process.env.PAGO_MOVIL_BANK || '').trim(),
+    phone: String(settings?.pagoMovil?.phone || settings?.pagoMovilPhone || process.env.PAGO_MOVIL_PHONE || '').trim(),
+    ci: String(settings?.pagoMovil?.ci || settings?.pagoMovilCI || process.env.PAGO_MOVIL_CI || '').trim(),
+    holder: String(settings?.pagoMovil?.holder || settings?.pagoMovilHolder || process.env.PAGO_MOVIL_HOLDER || '').trim(),
+  };
+}
+
+export function formatForwardableOrderNote(params: {
+  orgName: string;
+  sale: any;
+  settings: any;
+  exchangeRate: number;
+}): string {
+  const { orgName, sale, settings, exchangeRate } = params;
+  const brandName =
+    !orgName || normalizeStr(orgName).includes('lida') || orgName === 'Mi Bodega'
+      ? 'LidaSnacks'
+      : orgName;
+
+  const rate = Number(sale?.exchangeRate) > 0 ? Number(sale.exchangeRate) : exchangeRate;
+  const tsMs = resolveRecordTimestampMs(sale) ?? Date.now();
+  const caracasWall = new Date(tsMs - CARACAS_OFFSET_MS);
+  const dateFormatted = formatDDMMYYYY(caracasWall);
+
+  const items = Array.isArray(sale?.items) ? sale.items : [];
+  let totalUnits = 0;
+  const itemRows = items.map((it: any) => {
+    const qty = Number(it.quantity || 0);
+    totalUnits += qty;
+    const unit = String(it.unit || 'und.');
+    const name = String(it.productName || 'Producto');
+    const unitPrice = Number(it.priceUSD || 0);
+    const subUSD = Number(it.subtotalUSD ?? unitPrice * qty);
+    return `• ${qty} ${escapeHtml(unit)} <b>${escapeHtml(name)}</b> — $${unitPrice.toFixed(2)} c/u = <b>$${subUSD.toFixed(2)}</b>`;
+  });
+
+  const totalUnitsFormatted = Number.isInteger(totalUnits)
+    ? totalUnits
+    : Number(totalUnits.toFixed(2));
+  const totalUSD = Number(sale?.totalUSD || 0);
+  const totalBs =
+    Number(sale?.totalBs || 0) > 0
+      ? Number(sale.totalBs)
+      : Number((totalUSD * rate).toFixed(2));
+  const totalBsStr = totalBs.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  const pm = resolvePagoMovilData(settings);
+  const pmLines: string[] = [];
+  if (pm.bank) pmLines.push(`• Banco: <b>${escapeHtml(pm.bank)}</b>`);
+  if (pm.phone) pmLines.push(`• Teléfono: <code>${escapeHtml(pm.phone)}</code>`);
+  if (pm.ci) pmLines.push(`• Cédula / RIF: <code>${escapeHtml(pm.ci)}</code>`);
+  if (pm.holder) pmLines.push(`• Titular: <b>${escapeHtml(pm.holder)}</b>`);
+
+  const pagoMovilSection =
+    pmLines.length > 0
+      ? `\n\n📲 <b>Datos de Pago Móvil</b>\n${pmLines.join('\n')}`
+      : `\n\n📲 <i>Datos de Pago Móvil: Consultar por este medio</i>`;
+
+  return (
+    `📦 <b>${escapeHtml(brandName)} — Nota de Pedido</b>\n` +
+    `🧾 Ticket <b>#${Number(sale?.ticketNumber || 0)}</b>\n` +
+    `👤 Cliente: <b>${escapeHtml(String(sale?.customerName || 'Cliente'))}</b>\n` +
+    `📅 Fecha: <b>${escapeHtml(dateFormatted)}</b> • Tasa: <b>${rate.toFixed(2)} Bs/$</b>\n\n` +
+    `${itemRows.length > 0 ? itemRows.join('\n') : '• Pedido registrado'}\n\n` +
+    `📦 Total unidades: <b>${totalUnitsFormatted}</b>\n` +
+    `💰 <b>Total USD: $${totalUSD.toFixed(2)}</b>\n` +
+    `💵 <b>Total Bs: Bs. ${totalBsStr}</b>` +
+    pagoMovilSection
+  );
+}
+
+export function formatHelpMenuMessage(orgName?: string): string {
+  const header = orgName
+    ? `🤖 <b>Guía de comandos — ${escapeHtml(orgName)}</b>\n\n`
+    : `🤖 <b>Guía de comandos de @lidasnacks_bot</b>\n\n`;
+
+  return (
+    header +
+    `📦 <b>Inventario:</b>\n` +
+    `• Cargar por texto: <i>"Agregar inventario: 30 maní salado a $1.30, mayor $1.10"</i>\n` +
+    `• Cargar por <b>foto de factura</b>: envía la foto (con o sin aclaración) para convertir kg/g a bolsitas y confirmar.\n` +
+    `• Consultar general o puntual: <i>"Ver inventario"</i> / <i>"¿Cuánto queda de maní?"</i>\n\n` +
+    `🛒 <b>Ventas, Fiados y Pedidos al Mayor:</b>\n` +
+    `• Venta o fiado detal: <i>"Vendí 2 harinas pan"</i> / <i>"Fiado a Pedro 3 refrescos"</i>\n` +
+    `• Pedido revendedor (descuenta del mismo stock y genera nota reenviable): <i>"Pedido al mayor para Mamá de Mariana: 10 maní salado"</i>\n\n` +
+    `🧾 <b>Tickets:</b>\n` +
+    `• Reenviar nota lista para cliente: <i>"Reenviar ticket #6"</i> / <i>"Nota de pedido #6"</i>\n` +
+    `• Anular y revertir stock/saldo: <i>"Anula el ticket #4"</i>\n\n` +
+    `💳 <b>Deudas y Abonos:</b>\n` +
+    `• Saldo por cliente: <i>"¿Cuánto debe Pedro?"</i> / <i>"Deuda de X Quintero"</i>\n` +
+    `• Listado general: <i>"Listado de deudas"</i> / <i>"¿Quiénes me deben?"</i>\n` +
+    `• Registrar abono/pago: <i>"Belkis pagó su deuda por pago móvil ref 2205"</i> / <i>"Abono de Pedro $10"</i>\n\n` +
+    `🏷️ <b>Revendedores y Pago Móvil:</b>\n` +
+    `• Marcar/quitar revendedor: <i>"Marcar a Mamá de Mariana como revendedor"</i> / <i>"Quitar revendedor a..."</i>\n` +
+    `• Fijar precio mayor: <i>"Precio mayor de maní salado $1.10"</i>\n` +
+    `• Configurar Pago Móvil: <i>"Configurar pago móvil: Banesco, 0412-1234567, V-12345678, Titular"</i>\n\n` +
+    `📊 <b>Cierres de Caja:</b>\n` +
+    `• <i>"Cierre de caja"</i>, <i>"Cierre de ayer"</i>, <i>"Cierre semanal"</i>, <i>"Cierre de la semana pasada"</i>, <i>"Cierre mensual"</i>, <i>"Cierre del mes pasado"</i>\n\n` +
+    `🎙️ <b>Notas de Voz:</b>\n` +
+    `• También puedes dictar tus operaciones por nota de voz.`
   );
 }
 
@@ -2638,7 +2863,8 @@ export async function handleTelegramWebhook(
           const orgName = linkedSnap.docs[0].data()?.nombre_negocio || 'tu bodega';
           await sendTelegramMessage(
             chatId,
-            `✅ Tu Telegram ya está vinculado a <b>${escapeHtml(orgName)}</b>.\n\nEscribe cualquier venta, fiado o inventario como hablas normal. Ejemplos:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>¿Cuánto queda de harina pan?</i>`
+            `✅ Tu Telegram ya está vinculado a <b>${escapeHtml(orgName)}</b>.\n\n` +
+              formatHelpMenuMessage()
           );
         } else {
           await sendTelegramMessage(
@@ -2672,7 +2898,8 @@ export async function handleTelegramWebhook(
 
       await sendTelegramMessage(
         chatId,
-        `✅ <b>¡Conectado!</b> Tu Telegram ya está vinculado a <b>${escapeHtml(orgName)}</b>.\n\nEscribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ejemplos:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>¿Cuánto queda de harina pan?</i>`
+        `✅ <b>¡Conectado!</b> Tu Telegram ya está vinculado a <b>${escapeHtml(orgName)}</b>.\n\n` +
+          formatHelpMenuMessage()
       );
       return { status: 200, body: { ok: true, linkedOrgId: targetOrgId } };
     }
@@ -2848,11 +3075,20 @@ export async function handleTelegramWebhook(
     }
 
     const intent = detectMessageIntent(rawText);
+
+    // Fast path for complete help menu
+    if (intent === 'help') {
+      await sendTelegramMessage(chatId, formatHelpMenuMessage(orgName));
+      return { status: 200, body: { ok: true, intent: 'help', orgId } };
+    }
+
     const needsProducts =
       intent !== 'debt_query' &&
       intent !== 'debt_summary' &&
       intent !== 'debt_payment' &&
       intent !== 'cash_close' &&
+      intent !== 'resend_ticket' &&
+      intent !== 'set_pago_movil' &&
       intent !== 'set_customer_tier';
     const needsCustomers =
       intent === 'sale' ||
@@ -2864,6 +3100,7 @@ export async function handleTelegramWebhook(
     const needsSales =
       intent === 'sale' ||
       intent === 'delete_ticket' ||
+      intent === 'resend_ticket' ||
       intent === 'debt_query' ||
       intent === 'debt_summary' ||
       intent === 'debt_payment' ||
@@ -2896,6 +3133,98 @@ export async function handleTelegramWebhook(
     const ledgerEntries = ledgerSnap ? ledgerSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
     const settings = settingsSnap.exists ? (settingsSnap.data() as any) : {};
     const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
+
+    // -----------------------------------------------------------------------
+    // 2.18 CONFIGURAR O VER DATOS DE PAGO MÓVIL POR CHAT
+    // -----------------------------------------------------------------------
+    if (intent === 'set_pago_movil') {
+      const cmd = parseSetPagoMovilCommand(rawText);
+      if (!cmd || cmd.action === 'view') {
+        const currentPm = resolvePagoMovilData(settings);
+        if (!currentPm.bank && !currentPm.phone && !currentPm.ci) {
+          await sendTelegramMessage(
+            chatId,
+            `📲 Aún no hay datos de Pago Móvil configurados para <b>${escapeHtml(orgName)}</b>.\n\n` +
+              `Puedes configurarlos aquí mismo escribiendo:\n` +
+              `<i>Configurar pago móvil: Banesco, 0412-1234567, V-12345678, LidaSnacks</i>`
+          );
+        } else {
+          await sendTelegramMessage(
+            chatId,
+            `📲 <b>Datos de Pago Móvil actuales — ${escapeHtml(orgName)}</b>\n` +
+              (currentPm.bank ? `• Banco: <b>${escapeHtml(currentPm.bank)}</b>\n` : '') +
+              (currentPm.phone ? `• Teléfono: <code>${escapeHtml(currentPm.phone)}</code>\n` : '') +
+              (currentPm.ci ? `• Cédula / RIF: <code>${escapeHtml(currentPm.ci)}</code>\n` : '') +
+              (currentPm.holder ? `• Titular: <b>${escapeHtml(currentPm.holder)}</b>` : '')
+          );
+        }
+        return { status: 200, body: { ok: true, intent: 'set_pago_movil', action: 'view', orgId } };
+      }
+
+      const nextPagoMovil = {
+        bank: cmd.bank || settings?.pagoMovil?.bank || settings?.pagoMovilBank || '',
+        phone: cmd.phone || settings?.pagoMovil?.phone || settings?.pagoMovilPhone || '',
+        ci: cmd.ci || settings?.pagoMovil?.ci || settings?.pagoMovilCI || '',
+        holder: cmd.holder || settings?.pagoMovil?.holder || settings?.pagoMovilHolder || '',
+      };
+
+      await adminDb.collection('settings').doc(orgId).set(
+        {
+          organization_id: orgId,
+          pagoMovil: nextPagoMovil,
+          pagoMovilBank: nextPagoMovil.bank,
+          pagoMovilPhone: nextPagoMovil.phone,
+          pagoMovilCI: nextPagoMovil.ci,
+          pagoMovilHolder: nextPagoMovil.holder,
+          lastUpdated: new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' }),
+        },
+        { merge: true }
+      );
+
+      await sendTelegramMessage(
+        chatId,
+        `✅ <b>Datos de Pago Móvil guardados para ${escapeHtml(orgName)}</b>\n` +
+          (nextPagoMovil.bank ? `• Banco: <b>${escapeHtml(nextPagoMovil.bank)}</b>\n` : '') +
+          (nextPagoMovil.phone ? `• Teléfono: <code>${escapeHtml(nextPagoMovil.phone)}</code>\n` : '') +
+          (nextPagoMovil.ci ? `• Cédula / RIF: <code>${escapeHtml(nextPagoMovil.ci)}</code>\n` : '') +
+          (nextPagoMovil.holder ? `• Titular: <b>${escapeHtml(nextPagoMovil.holder)}</b>\n` : '') +
+          `\nSe incluirán automáticamente en tus notas reenviables de pedidos al mayor.`
+      );
+      return { status: 200, body: { ok: true, intent: 'set_pago_movil', action: 'set', orgId } };
+    }
+
+    // -----------------------------------------------------------------------
+    // 2.19 REENVIAR / CONSULTAR NOTA DE PEDIDO POR NÚMERO DE TICKET
+    // -----------------------------------------------------------------------
+    if (intent === 'resend_ticket') {
+      const ticketNum = parseResendTicketCommand(rawText);
+      const matchedSale = ticketNum
+        ? sales.find((s) => Number(s.ticketNumber) === ticketNum)
+        : undefined;
+
+      if (!ticketNum || !matchedSale) {
+        await sendTelegramMessage(
+          chatId,
+          `❌ No se encontró el ticket <b>#${ticketNum || '?'}</b> en <b>${escapeHtml(orgName)}</b>.`
+        );
+        return {
+          status: 200,
+          body: { ok: false, intent: 'resend_ticket', ticketNumber: ticketNum, reason: 'not_found' },
+        };
+      }
+
+      const forwardHtml = formatForwardableOrderNote({
+        orgName,
+        sale: matchedSale,
+        settings,
+        exchangeRate,
+      });
+      await sendTelegramMessage(chatId, forwardHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: 'resend_ticket', orgId, ticketNumber: ticketNum },
+      };
+    }
 
     // -----------------------------------------------------------------------
     // 2.2 ELIMINAR / ANULAR TICKET POR NÚMERO ("elimina el ticket #4")
@@ -3479,7 +3808,7 @@ export async function handleTelegramWebhook(
     if (parsedItems.length === 0) {
       await sendTelegramMessage(
         chatId,
-        `🤔 No pude identificar productos del inventario en: <i>"${escapeHtml(rawText)}"</i>.\n\nPrueba escribiendo así:\n• <i>Vendí 2 harinas pan y 1 aceite</i>\n• <i>Fiado a Pedro 3 refrescos</i>\n• <i>Agregar inventario: 20 harinas pan a $1.20</i>\n• <i>Ver inventario</i>\n• <i>¿Cuánto queda de harina pan?</i>\n• <i>¿Cuánto debe Pedro?</i>\n• <i>Anula el ticket #4</i>`
+        `🤔 No pude identificar productos del inventario en: <i>"${escapeHtml(rawText)}"</i>.\n\nEscribe <b>ayuda</b> (o <code>/help</code>) para ver la guía completa de comandos de @lidasnacks_bot.`
       );
       return { status: 200, body: { ok: false, reason: 'no_items_detected' } };
     }
@@ -3655,7 +3984,7 @@ export async function handleTelegramWebhook(
 
     const orderType: 'wholesale' | 'retail' = applyWholesaleTier ? 'wholesale' : 'retail';
 
-    batch.set(adminDb.collection('sales').doc(saleId), {
+    const savedSaleObj = {
       id: saleId,
       organization_id: orgId,
       ticketNumber: nextTicketNumber,
@@ -3675,7 +4004,9 @@ export async function handleTelegramWebhook(
       createdAt: nowIso,
       source: 'telegram',
       telegramChatId: chatIdStr,
-    });
+    };
+
+    batch.set(adminDb.collection('sales').doc(saleId), savedSaleObj);
 
     await batch.commit();
 
@@ -3706,6 +4037,16 @@ export async function handleTelegramWebhook(
     receipt += `\n🧾 Ticket #${nextTicketNumber} • Por: ${escapeHtml(senderLabel)}`;
 
     await sendTelegramMessage(chatId, receipt);
+
+    if (orderType === 'wholesale') {
+      const forwardableNote = formatForwardableOrderNote({
+        orgName,
+        sale: savedSaleObj,
+        settings,
+        exchangeRate,
+      });
+      await sendTelegramMessage(chatId, forwardableNote);
+    }
 
     return {
       status: 200,

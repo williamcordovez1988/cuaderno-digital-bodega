@@ -711,6 +711,58 @@ export async function updateBusinessProfile(
   }
 }
 
+export async function updatePagoMovilSettings(
+  data: {
+    bank: string;
+    phone: string;
+    ci: string;
+    holder?: string;
+  },
+  orgId?: string
+): Promise<void> {
+  const targetOrg = orgId || activeOrganizationId || 'default';
+  const keys = getTenantStorageKeys(targetOrg);
+  const cached = getLocal<BodegaSettings>(keys.SETTINGS, DEFAULT_BLANK_SETTINGS);
+
+  const pagoMovil = {
+    bank: data.bank.trim(),
+    phone: data.phone.trim(),
+    ci: data.ci.trim(),
+    holder: (data.holder || '').trim(),
+  };
+
+  cached.pagoMovilBank = pagoMovil.bank;
+  cached.pagoMovilPhone = pagoMovil.phone;
+  cached.pagoMovilCI = pagoMovil.ci;
+  cached.pagoMovilHolder = pagoMovil.holder;
+  cached.pagoMovil = pagoMovil;
+  cached.organization_id = targetOrg;
+  cached.lastUpdated = new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' });
+
+  setLocal(keys.SETTINGS, cached);
+  notifySettingsSubscribers(cached, targetOrg);
+
+  if (targetOrg) {
+    try {
+      await setDoc(
+        doc(db, 'settings', targetOrg),
+        {
+          pagoMovilBank: pagoMovil.bank,
+          pagoMovilPhone: pagoMovil.phone,
+          pagoMovilCI: pagoMovil.ci,
+          pagoMovilHolder: pagoMovil.holder,
+          pagoMovil,
+          lastUpdated: cached.lastUpdated,
+          organization_id: targetOrg,
+        },
+        { merge: true }
+      );
+    } catch (error) {
+      console.warn('Update Pago Móvil settings in Firestore failed:', error);
+    }
+  }
+}
+
 // Collaborators Management Subscriptions & Actions
 const collaboratorSubscribers = new Set<(collaborators: UserProfile[]) => void>();
 

@@ -249,6 +249,13 @@ export interface BodegaSettings {
   pagoMovilPhone: string;
   pagoMovilBank: string;
   pagoMovilCI: string;
+  pagoMovilHolder?: string;
+  pagoMovil?: {
+    bank?: string;
+    phone?: string;
+    ci?: string;
+    holder?: string;
+  };
   ownerPhone?: string;
   logoUrl?: string;
 }

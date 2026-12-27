@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Organization, UserProfile, BodegaSettings, isOwner, isSuperAdmin } from '../firebase/types';
 import {
   updateBusinessProfile,
+  updatePagoMovilSettings,
   createCollaborator,
   deleteCollaborator,
   updateCollaboratorRole
@@ -40,6 +41,46 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
     settings.logoUrl || organization?.logoUrl || ''
   );
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  // Pago Móvil Settings Form State
+  const [pmBank, setPmBank] = useState(settings.pagoMovil?.bank || settings.pagoMovilBank || '');
+  const [pmPhone, setPmPhone] = useState(settings.pagoMovil?.phone || settings.pagoMovilPhone || '');
+  const [pmCI, setPmCI] = useState(settings.pagoMovil?.ci || settings.pagoMovilCI || '');
+  const [pmHolder, setPmHolder] = useState(settings.pagoMovil?.holder || settings.pagoMovilHolder || '');
+  const [isSavingPagoMovil, setIsSavingPagoMovil] = useState(false);
+
+  React.useEffect(() => {
+    setPmBank(settings.pagoMovil?.bank || settings.pagoMovilBank || '');
+    setPmPhone(settings.pagoMovil?.phone || settings.pagoMovilPhone || '');
+    setPmCI(settings.pagoMovil?.ci || settings.pagoMovilCI || '');
+    setPmHolder(settings.pagoMovil?.holder || settings.pagoMovilHolder || '');
+  }, [settings.pagoMovil, settings.pagoMovilBank, settings.pagoMovilPhone, settings.pagoMovilCI, settings.pagoMovilHolder]);
+
+  const handleSavePagoMovil = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pmBank.trim() || !pmPhone.trim() || !pmCI.trim()) {
+      onShowToast('Completa Banco, Teléfono y Cédula/RIF para el Pago Móvil', 'error');
+      return;
+    }
+    setIsSavingPagoMovil(true);
+    try {
+      await updatePagoMovilSettings(
+        {
+          bank: pmBank.trim(),
+          phone: pmPhone.trim(),
+          ci: pmCI.trim(),
+          holder: pmHolder.trim(),
+        },
+        organization?.id
+      );
+      onShowToast('¡Datos de Pago Móvil guardados para comprobantes y revendedores!', 'check_circle');
+    } catch (err) {
+      console.error(err);
+      onShowToast('Error al guardar datos de Pago Móvil', 'error');
+    } finally {
+      setIsSavingPagoMovil(false);
+    }
+  };
 
   // Exchange rate manual input state
   const [manualRateInput, setManualRateInput] = useState(settings.bcvExchangeRate.toFixed(2));
@@ -662,6 +703,78 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
               </div>
             );
           })()}
+
+          {/* Card: Datos de Pago Móvil (Comprobantes y Notas de Pedido) */}
+          <form
+            onSubmit={handleSavePagoMovil}
+            className="bg-white p-5 rounded-2xl border border-[#E8E2D8] shadow-xs space-y-3.5"
+          >
+            <div className="flex items-center gap-2.5 pb-3 border-b border-[#E8E2D8]">
+              <div className="w-9 h-9 rounded-xl bg-[#e7eeff] text-[#0051d5] flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">account_balance</span>
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-[#111c2d]">
+                  Datos de Pago Móvil (Notas de Pedido)
+                </h2>
+                <p className="text-[11px] text-[#554336]">
+                  Se incluyen automáticamente en los pedidos reenviables de revendedores por Telegram
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#111c2d] mb-1">Banco *</label>
+                <input
+                  type="text"
+                  value={pmBank}
+                  onChange={(e) => setPmBank(e.target.value)}
+                  placeholder="Ej. Banesco / Venezuela"
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E8E2D8] rounded-xl text-xs font-semibold text-[#111c2d] focus:outline-none focus:border-[#0051d5] focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#111c2d] mb-1">Teléfono Pago Móvil *</label>
+                <input
+                  type="text"
+                  value={pmPhone}
+                  onChange={(e) => setPmPhone(e.target.value)}
+                  placeholder="Ej. 0412-1234567"
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E8E2D8] rounded-xl text-xs font-semibold text-[#111c2d] focus:outline-none focus:border-[#0051d5] focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#111c2d] mb-1">Cédula / RIF *</label>
+                <input
+                  type="text"
+                  value={pmCI}
+                  onChange={(e) => setPmCI(e.target.value)}
+                  placeholder="Ej. V-12345678 / J-12345678-9"
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E8E2D8] rounded-xl text-xs font-semibold text-[#111c2d] focus:outline-none focus:border-[#0051d5] focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#111c2d] mb-1">Titular (Opcional)</label>
+                <input
+                  type="text"
+                  value={pmHolder}
+                  onChange={(e) => setPmHolder(e.target.value)}
+                  placeholder="Ej. LidaSnacks / William C."
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E8E2D8] rounded-xl text-xs font-semibold text-[#111c2d] focus:outline-none focus:border-[#0051d5] focus:bg-white"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSavingPagoMovil}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#0051d5] hover:bg-[#003ea8] text-white text-xs font-black shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <span className="material-symbols-outlined text-[16px]">save</span>
+              <span>{isSavingPagoMovil ? 'Guardando...' : 'Guardar Datos de Pago Móvil'}</span>
+            </button>
+          </form>
         </div>
 
         {/* RIGHT COLUMN: Gestión de Colaboradores & Permisos RBAC (5 Cols) */}
