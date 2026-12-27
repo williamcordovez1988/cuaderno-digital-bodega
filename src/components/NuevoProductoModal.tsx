@@ -28,6 +28,8 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
   const [pricingType, setPricingType] = useState<'usd_anchored' | 'fixed_bs'>('usd_anchored');
   const [fixedPriceBs, setFixedPriceBs] = useState<number>(0);
   const [wholesalePriceInput, setWholesalePriceInput] = useState<string>('');
+  const [portionGramsInput, setPortionGramsInput] = useState<string>('');
+  const [unitsPerKgInput, setUnitsPerKgInput] = useState<string>('');
   const [currentStock, setCurrentStock] = useState(0);
   const [minStock, setMinStock] = useState(1);
   const [supplier, setSupplier] = useState('');
@@ -54,6 +56,16 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
           ? String(initialProduct.wholesalePrice)
           : ''
       );
+      setPortionGramsInput(
+        initialProduct.portionGrams && initialProduct.portionGrams > 0
+          ? String(initialProduct.portionGrams)
+          : ''
+      );
+      setUnitsPerKgInput(
+        initialProduct.unitsPerKg && initialProduct.unitsPerKg > 0
+          ? String(initialProduct.unitsPerKg)
+          : ''
+      );
     } else {
       setBarcode(`759${Math.floor(1000000000 + Math.random() * 9000000000)}`);
       setName('');
@@ -67,6 +79,8 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
       setPricingType('usd_anchored');
       setFixedPriceBs(Number((1.30 * exchangeRate).toFixed(2)));
       setWholesalePriceInput('');
+      setPortionGramsInput('');
+      setUnitsPerKgInput('');
     }
   }, [initialProduct, isOpen, exchangeRate]);
 
@@ -125,6 +139,18 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         !isNaN(parsedWholesale) && parsedWholesale > 0
           ? Number(parsedWholesale.toFixed(2))
           : undefined;
+      const parsedPortionGrams = parseFloat(portionGramsInput);
+      const validPortionGrams =
+        !isNaN(parsedPortionGrams) && parsedPortionGrams > 0
+          ? Number(parsedPortionGrams.toFixed(2))
+          : undefined;
+      const parsedUnitsPerKg = parseFloat(unitsPerKgInput);
+      const validUnitsPerKg =
+        !isNaN(parsedUnitsPerKg) && parsedUnitsPerKg > 0
+          ? Number(parsedUnitsPerKg.toFixed(2))
+          : validPortionGrams
+          ? Number((1000 / validPortionGrams).toFixed(2))
+          : undefined;
 
       const productToSave: Product = {
         id,
@@ -135,6 +161,8 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         costUSD,
         priceUSD: activePriceUSD,
         ...(validWholesale !== undefined ? { wholesalePrice: validWholesale } : {}),
+        ...(validPortionGrams !== undefined ? { portionGrams: validPortionGrams } : {}),
+        ...(validUnitsPerKg !== undefined ? { unitsPerKg: validUnitsPerKg } : {}),
         marginPercent: pricingType === 'fixed_bs' ? fixedBsMargin : marginPercent,
         currentStock,
         minStock,
@@ -158,6 +186,8 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         setBarcode(`759${Math.floor(1000000000 + Math.random() * 9000000000)}`);
         setCurrentStock(12);
         setWholesalePriceInput('');
+        setPortionGramsInput('');
+        setUnitsPerKgInput('');
       } else {
         onClose();
       }
@@ -613,6 +643,45 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
                   onChange={(e) => setSupplier(e.target.value)}
                   placeholder="Ej: Dist. Alimentos Mary"
                   className="w-full px-3 py-2 rounded-lg bg-white text-[#111c2d] text-xs font-medium border border-[#dbc2b0]/30 focus:outline-none focus:ring-2 focus:ring-[#8d4b00]"
+                />
+              </div>
+            </div>
+
+            {/* Conversión por Peso para Empaquetado (Opcional) */}
+            <div className="pt-2 border-t border-[#dbc2b0]/20 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#554336] mb-1">
+                  Gramaje por bolsita (g) <span className="text-[10px] font-normal">(Opcional)</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={portionGramsInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPortionGramsInput(val);
+                    const g = parseFloat(val);
+                    if (!isNaN(g) && g > 0) {
+                      setUnitsPerKgInput(String(Number((1000 / g).toFixed(2))));
+                    }
+                  }}
+                  placeholder="Ej: 100 (Maní), 75, 70.5"
+                  className="w-full px-3 py-2 rounded-lg bg-white text-[#111c2d] text-xs font-bold border border-[#dbc2b0]/30 focus:outline-none focus:ring-2 focus:ring-[#0051d5]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#554336] mb-1">
+                  Bolsitas por Kilo (und/Kg) <span className="text-[10px] font-normal">(Opcional)</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={unitsPerKgInput}
+                  onChange={(e) => setUnitsPerKgInput(e.target.value)}
+                  placeholder="Ej: 10, 13.3, 14"
+                  className="w-full px-3 py-2 rounded-lg bg-white text-[#111c2d] text-xs font-bold border border-[#dbc2b0]/30 focus:outline-none focus:ring-2 focus:ring-[#0051d5]"
                 />
               </div>
             </div>

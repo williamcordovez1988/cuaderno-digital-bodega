@@ -217583,7 +217583,7 @@ function findMatchingProduct(products, rawName, productId) {
   }
   return bestMatch;
 }
-async function sendTelegramMessage(chatId, htmlText) {
+async function sendTelegramMessage(chatId, htmlText, replyMarkup) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
     console.warn("[Telegram] TELEGRAM_BOT_TOKEN no est\xE1 configurado.");
@@ -217597,7 +217597,8 @@ async function sendTelegramMessage(chatId, htmlText) {
       body: JSON.stringify({
         chat_id: chatId,
         text: htmlText,
-        parse_mode: "HTML"
+        parse_mode: "HTML",
+        ...replyMarkup ? { reply_markup: replyMarkup } : {}
       })
     });
     if (!resp.ok) {
@@ -217608,7 +217609,8 @@ async function sendTelegramMessage(chatId, htmlText) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: chatId,
-          text: stripHtmlTags(htmlText)
+          text: stripHtmlTags(htmlText),
+          ...replyMarkup ? { reply_markup: replyMarkup } : {}
         })
       }).catch(() => {
       });
@@ -217616,6 +217618,37 @@ async function sendTelegramMessage(chatId, htmlText) {
   } catch (err) {
     console.error("[Telegram] Error enviando mensaje:", err);
   }
+}
+async function answerTelegramCallbackQuery(callbackQueryId, text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token || !callbackQueryId) return;
+  await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      callback_query_id: callbackQueryId,
+      ...text ? { text } : {}
+    })
+  }).catch(() => {
+  });
+}
+async function downloadTelegramFileAsBase64(fileId) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token || !fileId) return null;
+  const metaResp = await fetch(
+    `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`
+  );
+  if (!metaResp.ok) return null;
+  const metaJson = await metaResp.json();
+  const filePath = metaJson?.result?.file_path;
+  if (!metaJson?.ok || !filePath) return null;
+  const fileResp = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  if (!fileResp.ok) return null;
+  const arrBuf = await fileResp.arrayBuffer();
+  const base64 = Buffer.from(arrBuf).toString("base64");
+  const lower2 = filePath.toLowerCase();
+  const mimeType = lower2.endsWith(".png") ? "image/png" : lower2.endsWith(".webp") ? "image/webp" : "image/jpeg";
+  return { base64, mimeType };
 }
 function parseLocalizedNumber(rawNum) {
   const s2 = (rawNum || "").replace(/\s+/g, "");
@@ -217760,7 +217793,7 @@ function parseDebtPaymentCommand(rawText, exchangeRate) {
 }
 function hasWholesaleMessageHint(rawText) {
   const normClean = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
-  return /\b(precio\s+(?:al\s+|de\s+)?mayor(?:ista)?|al\s+mayor|tarifa\s+(?:de\s+)?(?:revendedor|mayorista)|como\s+revendedor|para\s+revendedor)\b/i.test(
+  return /\b(pedido\s+(?:al\s+|de\s+)?(?:mayor|revendedor(?:es)?|mayoristas?)|venta\s+(?:al\s+|de\s+)?mayor|compra\s+(?:al\s+|de\s+)?mayor|precio\s+(?:al\s+|de\s+)?mayor(?:ista)?|al\s+mayor|tarifa\s+(?:de\s+)?(?:revendedor(?:es)?|mayorista)|como\s+revendedor|para\s+revendedor(?:es)?|revendedor(?:es)?)\b/i.test(
     normClean
   );
 }
@@ -218466,6 +218499,397 @@ ${catalogSummary || "(Cat\xE1logo vac\xEDo)"}
   }
   return parseInventoryAddLocally(rawText, exchangeRate);
 }
+function resolveProductPackaging(productName, productDoc, overrideGrams, overrideUnitsPerKg) {
+  if (typeof overrideGrams === "number" && overrideGrams > 0) {
+    return {
+      portionGrams: Number(overrideGrams.toFixed(2)),
+      unitsPerKg: typeof overrideUnitsPerKg === "number" && overrideUnitsPerKg > 0 ? Number(overrideUnitsPerKg.toFixed(2)) : Number((1e3 / overrideGrams).toFixed(2)),
+      sourceLabel: "indicado por usuario"
+    };
+  }
+  if (typeof overrideUnitsPerKg === "number" && overrideUnitsPerKg > 0) {
+    return {
+      portionGrams: Number((1e3 / overrideUnitsPerKg).toFixed(2)),
+      unitsPerKg: Number(overrideUnitsPerKg.toFixed(2)),
+      sourceLabel: "indicado por usuario"
+    };
+  }
+  const docGrams = Number(productDoc?.portionGrams || 0);
+  const docUnitsKg = Number(productDoc?.unitsPerKg || 0);
+  if (docGrams > 0 || docUnitsKg > 0) {
+    return {
+      portionGrams: docGrams > 0 ? docGrams : Number((1e3 / docUnitsKg).toFixed(2)),
+      unitsPerKg: docUnitsKg > 0 ? docUnitsKg : Number((1e3 / docGrams).toFixed(2)),
+      sourceLabel: "cat\xE1logo"
+    };
+  }
+  const normName = normalizeStr2(productName);
+  if (/\bmani\s+japones\b/.test(normName)) {
+    return {
+      portionGrams: 75,
+      unitsPerKg: 13.33,
+      sourceLabel: "default LidaSnacks (75g)"
+    };
+  }
+  if (/\bgomit[as]*\b.*\bindumak\b|\bindumak\b/.test(normName)) {
+    return {
+      portionGrams: 70.5,
+      unitsPerKg: 14,
+      sourceLabel: "default LidaSnacks (70.5g)"
+    };
+  }
+  if (/\bmani\b/.test(normName)) {
+    return {
+      portionGrams: 100,
+      unitsPerKg: 10,
+      sourceLabel: "default LidaSnacks (100g)"
+    };
+  }
+  return {};
+}
+function buildPendingImportItem(raw, catalogProducts, exchangeRate) {
+  const matched = findMatchingProduct(catalogProducts, raw.productName, raw.productId);
+  const displayName = matched?.name || raw.productName.trim() || "Producto";
+  const pkg = resolveProductPackaging(
+    displayName,
+    matched,
+    raw.customPortionGrams,
+    raw.customUnitsPerKg
+  );
+  const weightKg = Math.max(0, Number(raw.weightKg || 0));
+  const weightGramsRaw = Math.max(0, Number(raw.weightGrams || 0));
+  const totalGrams = weightGramsRaw > 0 ? weightGramsRaw : weightKg > 0 ? weightKg * 1e3 : 0;
+  let unitsToAdd = 1;
+  let conversionNote = "";
+  if (totalGrams > 0) {
+    const weightLabel = totalGrams >= 1e3 ? `${Number((totalGrams / 1e3).toFixed(2))} kg` : `${Number(totalGrams.toFixed(0))} g`;
+    if (pkg.portionGrams && pkg.portionGrams > 0) {
+      unitsToAdd = Math.max(1, Math.round(totalGrams / pkg.portionGrams));
+      conversionNote = `${weightLabel} \xF7 ${pkg.portionGrams}g = +${unitsToAdd} bolsitas`;
+    } else if (pkg.unitsPerKg && pkg.unitsPerKg > 0) {
+      unitsToAdd = Math.max(1, Math.round(totalGrams / 1e3 * pkg.unitsPerKg));
+      conversionNote = `${weightLabel} \xD7 ${pkg.unitsPerKg}/kg = +${unitsToAdd} bolsitas`;
+    } else {
+      unitsToAdd = Math.max(1, Math.round(Number(raw.unitQty || 0) > 0 ? Number(raw.unitQty) : weightKg > 0 ? weightKg : 1));
+      conversionNote = `${weightLabel} (sin gramaje definido \u2192 edita con "${unitsToAdd}" o "Xg")`;
+    }
+  } else {
+    unitsToAdd = Math.max(1, Math.round(Number(raw.unitQty || 1)));
+    conversionNote = `+${unitsToAdd} ${matched?.unit || "und."} directas`;
+  }
+  const rawLineAmt = Math.max(0, Number(raw.lineTotalAmount || 0));
+  const isBs = String(raw.currency || "").toUpperCase().includes("BS");
+  const lineTotalUSD = rawLineAmt > 0 ? isBs ? Number((rawLineAmt / exchangeRate).toFixed(2)) : Number(rawLineAmt.toFixed(2)) : 0;
+  const estimatedUnitCostUSD = lineTotalUSD > 0 ? Number((lineTotalUSD / unitsToAdd).toFixed(2)) : 0;
+  const prevStock = matched ? Number(matched.currentStock ?? matched.stock ?? 0) : 0;
+  const projectedStock = Number((prevStock + unitsToAdd).toFixed(2));
+  return {
+    ...matched?.id ? { productId: matched.id } : {},
+    productName: displayName,
+    isNewProduct: !matched,
+    weightKg: weightKg > 0 ? Number(weightKg.toFixed(3)) : totalGrams > 0 ? Number((totalGrams / 1e3).toFixed(3)) : 0,
+    weightGrams: totalGrams > 0 ? Number(totalGrams.toFixed(1)) : 0,
+    ...pkg.portionGrams ? { portionGrams: pkg.portionGrams } : {},
+    ...pkg.unitsPerKg ? { unitsPerKg: pkg.unitsPerKg } : {},
+    unitsToAdd,
+    conversionNote,
+    lineTotalUSD,
+    estimatedUnitCostUSD,
+    prevStock,
+    projectedStock
+  };
+}
+async function parseInvoicePhotoWithOpenAI(base64, mimeType, caption, catalog, exchangeRate) {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    return {
+      supplier: "Compra por foto",
+      items: [],
+      error: "OPENAI_API_KEY no est\xE1 configurado en el servidor."
+    };
+  }
+  const catalogSummary = catalog.slice(0, 80).map(
+    (c) => `- ID: ${c.id} | Nombre: ${c.name} | Gramaje: ${c.portionGrams || "N/A"}g | Und/Kg: ${c.unitsPerKg || "N/A"} | Stock: ${Number(c.currentStock ?? c.stock ?? 0)}`
+  ).join("\n");
+  const systemPrompt = "Eres un lector experto de facturas y notas de compra de snacks a granel (man\xED, man\xED japon\xE9s, gomitas Indumak, chucher\xEDas) en Venezuela. Extrae \xFAnicamente JSON v\xE1lido sin texto adicional.";
+  const userPrompt = `
+Analiza esta foto de factura, nota de entrega o ticket de compra para el inventario de una tienda de snacks (tasa BCV actual: ${exchangeRate} Bs/USD).
+${caption ? `Aclaraci\xF3n del usuario en la foto: "${caption}"` : ""}
+
+Cat\xE1logo actual:
+${catalogSummary || "(Cat\xE1logo vac\xEDo)"}
+
+Devuelve un JSON con esta estructura exacta:
+{
+  "supplier": "nombre del proveedor o 'Compra por foto'",
+  "items": [
+    {
+      "productId": "ID del cat\xE1logo si coincide, o string vac\xEDo",
+      "productName": "Nombre comercial del producto",
+      "weightKg": 0,
+      "weightGrams": 0,
+      "unitQty": 0,
+      "lineTotalAmount": 0,
+      "currency": "USD" o "BS",
+      "customPortionGrams": 0,
+      "customUnitsPerKg": 0
+    }
+  ]
+}
+Reglas:
+- Si la l\xEDnea indica peso en kilos (ej. "5 kg", "2.5k"), ponlo en weightKg y weightGrams: 0. Si indica gramos (ej. "500g"), ponlo en weightGrams.
+- Si la l\xEDnea es por unidades/bolsas/bultos sin peso por kilo, pon la cantidad en unitQty.
+- Si aparece el costo total de esa l\xEDnea en la factura, ponlo en lineTotalAmount y su currency ("USD" o "BS").
+- Si el caption indica un gramaje especial (ej. "bolsas de 80g"), col\xF3calo en customPortionGrams.
+`;
+  const model = process.env.OPENAI_VISION_MODEL || "gpt-4o";
+  const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: userPrompt },
+            {
+              type: "image_url",
+              image_url: {
+                url: `data:${mimeType};base64,${base64}`,
+                detail: "high"
+              }
+            }
+          ]
+        }
+      ]
+    })
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`OpenAI Vision HTTP ${resp.status}: ${errText.slice(0, 200)}`);
+  }
+  const data = await resp.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) {
+    return { supplier: "Compra por foto", items: [] };
+  }
+  const parsed = JSON.parse(content);
+  return {
+    supplier: String(parsed.supplier || "Compra por foto").trim(),
+    items: Array.isArray(parsed.items) ? parsed.items.filter((i2) => i2 && String(i2.productName || "").trim()) : []
+  };
+}
+function formatPendingPhotoImportPreview(orgName, draft) {
+  const lines = draft.items.map((item, idx) => {
+    const num = idx + 1;
+    const newBadge = item.isNewProduct ? " <i>(Nuevo)</i>" : "";
+    const weightText = item.weightGrams > 0 ? item.weightGrams >= 1e3 ? `${Number((item.weightGrams / 1e3).toFixed(2))} kg (${item.weightGrams} g)` : `${item.weightGrams} g` : `${item.unitsToAdd} und.`;
+    const lineCostText = item.lineTotalUSD > 0 ? ` \u2022 Monto: $${item.lineTotalUSD.toFixed(2)}` : "";
+    const unitCostText = item.estimatedUnitCostUSD > 0 ? `
+   \u{1F4B5} Costo est.: <b>$${item.estimatedUnitCostUSD.toFixed(2)}/bolsita</b>` : "";
+    return `${num}. <b>${escapeHtml(item.productName)}</b>${newBadge}
+   \u2696\uFE0F Le\xEDdo: <b>${escapeHtml(weightText)}</b>${escapeHtml(lineCostText)}
+   \u{1F504} Conversi\xF3n: ${escapeHtml(item.conversionNote)}${unitCostText}
+   \u{1F4E6} Stock: ${item.prevStock} \u2192 <b>${item.projectedStock} bolsitas</b>`;
+  });
+  const html = `\u{1F9FE} <b>Resumen de factura por confirmar \u2014 ${escapeHtml(orgName)}</b>
+\u{1F3ED} Proveedor: ${escapeHtml(draft.supplier)}
+
+${lines.join("\n\n")}
+
+\u270F\uFE0F <i>Puedes editar antes de aplicar:</i>
+\u2022 <code>1: 45</code> (cambiar bolsitas del \xEDtem 1)
+\u2022 <code>1: 6kg</code> o <code>1: 80g</code> (ajustar peso o gramaje)
+\u2022 <code>1: costo $0.35</code> (ajustar costo unitario)
+\u2022 Presiona <b>Confirmar</b> o escribe <code>confirmar</code> / <code>cancelar</code>.`;
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: "\u2705 Confirmar carga", callback_data: "inv_confirm" },
+        { text: "\u274C Cancelar", callback_data: "inv_cancel" }
+      ]
+    ]
+  };
+  return { html, replyMarkup };
+}
+function looksLikePendingImportCommand(rawText) {
+  const norm = normalizeStr2(rawText).replace(/[¿?!¡]+/g, "").trim();
+  if (/^(?:confirmar|aplicar|guardar|listo|si|ok|dale|cancelar|descartar|no)$/.test(norm)) {
+    return true;
+  }
+  return /^(?:item\s+)?\d+\s*[:=]\s*.+$/i.test(norm);
+}
+function applyPendingPhotoImportEdit(rawText, draft, catalogProducts) {
+  const norm = normalizeStr2(rawText).replace(/[¿?!¡]+/g, "").trim();
+  if (/^(?:confirmar|aplicar|guardar|listo|si|ok|dale)$/.test(norm)) {
+    return { action: "confirm", draft };
+  }
+  if (/^(?:cancelar|descartar|no)$/.test(norm)) {
+    return { action: "cancel", draft };
+  }
+  const editMatch = norm.match(/^(?:item\s+)?(\d+)\s*[:=]\s*(.+)$/i);
+  if (!editMatch) return null;
+  const idx = Number(editMatch[1]) - 1;
+  const valStr = editMatch[2].trim();
+  if (idx < 0 || idx >= draft.items.length || !valStr) return null;
+  const updatedItems = [...draft.items];
+  const current = { ...updatedItems[idx] };
+  const matchedProd = findMatchingProduct(catalogProducts, current.productName, current.productId);
+  const prevStock = matchedProd ? Number(matchedProd.currentStock ?? matchedProd.stock ?? 0) : current.prevStock;
+  const costMatch = valStr.match(/^costo\s+\$?\s*(\d+(?:[.,]\d+)?)/i);
+  if (costMatch) {
+    const newCost = parseLocalizedNumber(costMatch[1]);
+    if (newCost > 0) {
+      current.estimatedUnitCostUSD = Number(newCost.toFixed(2));
+      current.lineTotalUSD = Number((current.estimatedUnitCostUSD * current.unitsToAdd).toFixed(2));
+    }
+  } else if (/^\d+(?:[.,]\d+)?\s*kg$/i.test(valStr)) {
+    const newKg = parseLocalizedNumber(valStr.replace(/kg/i, ""));
+    if (newKg > 0) {
+      const rebuilt = buildPendingImportItem(
+        {
+          productId: current.productId,
+          productName: current.productName,
+          weightKg: newKg,
+          lineTotalAmount: current.lineTotalUSD,
+          currency: "USD",
+          customPortionGrams: current.portionGrams,
+          customUnitsPerKg: current.unitsPerKg
+        },
+        catalogProducts,
+        draft.exchangeRate
+      );
+      updatedItems[idx] = rebuilt;
+      return {
+        action: "edited",
+        draft: { ...draft, items: updatedItems, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }
+      };
+    }
+  } else if (/^\d+(?:[.,]\d+)?\s*g(?:r|ramos)?$/i.test(valStr)) {
+    const newPortionGrams = parseLocalizedNumber(valStr.replace(/g(?:r|ramos)?/i, ""));
+    if (newPortionGrams > 0) {
+      const rebuilt = buildPendingImportItem(
+        {
+          productId: current.productId,
+          productName: current.productName,
+          weightKg: current.weightKg,
+          weightGrams: current.weightKg > 0 ? 0 : current.weightGrams,
+          unitQty: current.unitsToAdd,
+          lineTotalAmount: current.lineTotalUSD,
+          currency: "USD",
+          customPortionGrams: newPortionGrams
+        },
+        catalogProducts,
+        draft.exchangeRate
+      );
+      updatedItems[idx] = rebuilt;
+      return {
+        action: "edited",
+        draft: { ...draft, items: updatedItems, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }
+      };
+    }
+  } else {
+    const qtyMatch = valStr.match(/^(\d+(?:[.,]\d+)?)(?:\s*(?:bolsitas|bolsas|uds|unidades|und))?$/i);
+    if (qtyMatch) {
+      const newUnits = Math.max(1, Math.round(parseLocalizedNumber(qtyMatch[1])));
+      current.unitsToAdd = newUnits;
+      current.conversionNote = `Ajustado manualmente = +${newUnits} bolsitas`;
+      current.prevStock = prevStock;
+      current.projectedStock = Number((prevStock + newUnits).toFixed(2));
+      if (current.lineTotalUSD > 0) {
+        current.estimatedUnitCostUSD = Number((current.lineTotalUSD / newUnits).toFixed(2));
+      }
+    }
+  }
+  updatedItems[idx] = current;
+  return {
+    action: "edited",
+    draft: {
+      ...draft,
+      items: updatedItems,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    }
+  };
+}
+async function commitPendingPhotoImport(params) {
+  const { adminDb, chatId, chatIdStr, orgId, orgName, draft, products, senderLabel } = params;
+  const batch = adminDb.batch();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const appliedLines = [];
+  for (const item of draft.items) {
+    const matched = findMatchingProduct(products, item.productName, item.productId);
+    const qty = Math.max(1, Number(item.unitsToAdd || 1));
+    if (matched) {
+      const prevStock = Number(matched.currentStock ?? matched.stock ?? 0);
+      const nextStock = Number((prevStock + qty).toFixed(2));
+      const newCostUSD = item.estimatedUnitCostUSD > 0 ? Number(item.estimatedUnitCostUSD.toFixed(2)) : Number(matched.costUSD || 0);
+      batch.update(adminDb.collection("products").doc(matched.id), {
+        currentStock: nextStock,
+        stock: nextStock,
+        ...item.estimatedUnitCostUSD > 0 ? { costUSD: newCostUSD } : {},
+        ...item.portionGrams && !matched.portionGrams ? { portionGrams: item.portionGrams } : {},
+        ...item.unitsPerKg && !matched.unitsPerKg ? { unitsPerKg: item.unitsPerKg } : {},
+        updatedAt: nowIso
+      });
+      const costTag = item.estimatedUnitCostUSD > 0 ? ` \u2022 Costo: $${newCostUSD.toFixed(2)}` : "";
+      appliedLines.push(
+        `\u2022 <b>${escapeHtml(matched.name)}</b>: +${qty} bolsitas (Stock: ${prevStock} \u2192 <b>${nextStock}</b>)${costTag}`
+      );
+    } else {
+      const newId = `prod-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+      const cleanName = item.productName.trim();
+      const costUSD = item.estimatedUnitCostUSD > 0 ? Number(item.estimatedUnitCostUSD.toFixed(2)) : 0;
+      const suggestedPriceUSD = costUSD > 0 ? Number((costUSD * 1.35).toFixed(2)) : 0;
+      const prefix = normalizeStr2(cleanName).replace(/[^a-z0-9]/g, "").slice(0, 3).toUpperCase() || "PRD";
+      const code = `${prefix}-${String(Date.now()).slice(-3)}`;
+      batch.set(adminDb.collection("products").doc(newId), {
+        id: newId,
+        organization_id: orgId,
+        name: cleanName,
+        code,
+        category: "Golosinas & Snacks",
+        unit: "bolsa",
+        costUSD,
+        priceUSD: suggestedPriceUSD,
+        price: suggestedPriceUSD,
+        ...item.portionGrams ? { portionGrams: item.portionGrams } : {},
+        ...item.unitsPerKg ? { unitsPerKg: item.unitsPerKg } : {},
+        marginPercent: 35,
+        currentStock: qty,
+        stock: qty,
+        minStock: 5,
+        supplier: draft.supplier || `Foto Telegram (${senderLabel})`,
+        barcode: "",
+        pricingType: "usd_anchored",
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+      const costTag = costUSD > 0 ? ` \u2022 Costo: $${costUSD.toFixed(2)}` : "";
+      appliedLines.push(
+        `\u2022 <b>${escapeHtml(cleanName)}</b> <i>(Nuevo)</i>: +${qty} bolsitas (Stock: <b>${qty}</b>)${costTag}`
+      );
+    }
+  }
+  batch.delete(adminDb.collection("telegram_pending_imports").doc(chatIdStr));
+  await batch.commit();
+  await sendTelegramMessage(
+    chatId,
+    `\u{1F4E6} <b>Inventario actualizado desde factura \u2014 ${escapeHtml(orgName)}</b>
+${appliedLines.join("\n")}
+\u{1F464} Confirmado por: ${escapeHtml(senderLabel)}`
+  );
+  return {
+    status: 200,
+    body: { ok: true, intent: "photo_invoice_confirmed", orgId, itemsCount: appliedLines.length }
+  };
+}
 async function registerDebtPayment(params) {
   const {
     adminDb,
@@ -218658,12 +219082,22 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
   if (updateId !== null && processedUpdateIds.has(updateId)) {
     return { status: 200, body: { ok: true, duplicate: true } };
   }
-  const message2 = update.message;
+  const callbackQuery = update.callback_query;
+  const callbackData = typeof callbackQuery?.data === "string" ? callbackQuery.data : "";
+  const callbackId = typeof callbackQuery?.id === "string" ? callbackQuery.id : "";
+  const message2 = callbackQuery?.message || update.message;
   const chatId = message2?.chat?.id;
-  const rawText = typeof message2?.text === "string" ? message2.text.trim() : "";
-  if (!chatId || !rawText) {
+  const rawText = typeof update.message?.text === "string" ? update.message.text.trim() : "";
+  const photoArray = Array.isArray(update.message?.photo) ? update.message.photo : [];
+  const imageDocFileId = typeof update.message?.document?.file_id === "string" && String(update.message?.document?.mime_type || "").startsWith("image/") ? String(update.message.document.file_id) : "";
+  const highestPhotoFileId = photoArray.length > 0 ? String(photoArray[photoArray.length - 1]?.file_id || "") : imageDocFileId;
+  const photoCaption = typeof update.message?.caption === "string" ? update.message.caption.trim() : "";
+  if (!chatId || !rawText && !highestPhotoFileId && !callbackData) {
     if (updateId !== null) markInMemoryProcessed(updateId);
     return { status: 200, body: { ok: true, ignored: true } };
+  }
+  if (callbackId) {
+    await answerTelegramCallbackQuery(callbackId);
   }
   if (!isAdminSdkConfigured()) {
     await sendTelegramMessage(
@@ -218692,12 +219126,12 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
     }
   }
   const chatIdStr = String(chatId);
-  const fromUser = message2.from || {};
+  const fromUser = callbackQuery?.from || update.message?.from || {};
   const senderFullName = [fromUser.first_name, fromUser.last_name].filter(Boolean).join(" ").trim();
   const senderHandle = fromUser.username ? `@${fromUser.username}` : "";
   const senderLabel = senderFullName ? senderHandle ? `${senderFullName} (${senderHandle})` : senderFullName : senderHandle || `Chat ${chatIdStr}`;
   try {
-    const startMatch = rawText.match(/^\/start(?:@\w+)?(?:\s+(.+))?$/i);
+    const startMatch = rawText ? rawText.match(/^\/start(?:@\w+)?(?:\s+(.+))?$/i) : null;
     if (startMatch) {
       const targetOrgId = (startMatch[1] || "").trim();
       if (!targetOrgId) {
@@ -218763,6 +219197,126 @@ Escribe cualquier venta, fiado o movimiento de inventario como hablas normal. Ej
     const orgDoc = orgQuery.docs[0];
     const orgId = orgDoc.id;
     const orgName = (orgDoc.data()?.nombre_negocio || "Mi Bodega").toString();
+    if (callbackData === "inv_confirm" || callbackData === "inv_cancel") {
+      const draftRef = adminDb.collection("telegram_pending_imports").doc(chatIdStr);
+      const draftSnap = await draftRef.get();
+      if (!draftSnap.exists || draftSnap.data()?.orgId !== orgId) {
+        await sendTelegramMessage(chatId, "\u2139\uFE0F No hay ninguna factura pendiente por confirmar.");
+        return { status: 200, body: { ok: true, intent: "photo_invoice_none" } };
+      }
+      if (callbackData === "inv_cancel") {
+        await draftRef.delete();
+        await sendTelegramMessage(chatId, "\u{1F5D1}\uFE0F Carga de factura cancelada. No se modific\xF3 el inventario.");
+        return { status: 200, body: { ok: true, intent: "photo_invoice_cancelled" } };
+      }
+      const productsSnap2 = await adminDb.collection("products").where("organization_id", "==", orgId).get();
+      const products2 = productsSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+      return await commitPendingPhotoImport({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        draft: draftSnap.data(),
+        products: products2,
+        senderLabel
+      });
+    }
+    if (highestPhotoFileId) {
+      const [fileData, productsSnap2, settingsSnap2] = await Promise.all([
+        downloadTelegramFileAsBase64(highestPhotoFileId),
+        adminDb.collection("products").where("organization_id", "==", orgId).get(),
+        adminDb.collection("settings").doc(orgId).get()
+      ]);
+      if (!fileData) {
+        await sendTelegramMessage(
+          chatId,
+          "\u274C No pude descargar la imagen desde Telegram. Por favor intenta enviarla nuevamente."
+        );
+        return { status: 200, body: { ok: false, intent: "photo_invoice", reason: "download_failed" } };
+      }
+      const products2 = productsSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const settings2 = settingsSnap2.exists ? settingsSnap2.data() : {};
+      const exchangeRate2 = Number(settings2.bcvExchangeRate) > 0 ? Number(settings2.bcvExchangeRate) : 877.9;
+      const visionResult = await parseInvoicePhotoWithOpenAI(
+        fileData.base64,
+        fileData.mimeType,
+        photoCaption,
+        products2,
+        exchangeRate2
+      );
+      if (visionResult.error) {
+        await sendTelegramMessage(
+          chatId,
+          `\u26A0\uFE0F No se pudo analizar la foto: <code>${escapeHtml(visionResult.error)}</code>`
+        );
+        return { status: 200, body: { ok: false, intent: "photo_invoice", error: visionResult.error } };
+      }
+      if (!visionResult.items || visionResult.items.length === 0) {
+        await sendTelegramMessage(
+          chatId,
+          `\u{1F914} No pude identificar productos o pesos claros en esa foto.
+
+Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\xED salado $18, 2kg gomitas Indumak"</i>).`
+        );
+        return { status: 200, body: { ok: false, intent: "photo_invoice", reason: "no_items" } };
+      }
+      const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+      const draft = {
+        orgId,
+        chatId: chatIdStr,
+        supplier: visionResult.supplier || "Compra por foto",
+        exchangeRate: exchangeRate2,
+        ...photoCaption ? { caption: photoCaption } : {},
+        senderLabel,
+        items: visionResult.items.map((raw) => buildPendingImportItem(raw, products2, exchangeRate2)),
+        createdAt: nowIso2,
+        updatedAt: nowIso2
+      };
+      await adminDb.collection("telegram_pending_imports").doc(chatIdStr).set(draft);
+      const { html, replyMarkup } = formatPendingPhotoImportPreview(orgName, draft);
+      await sendTelegramMessage(chatId, html, replyMarkup);
+      return {
+        status: 200,
+        body: { ok: true, intent: "photo_invoice_preview", orgId, itemsCount: draft.items.length }
+      };
+    }
+    if (looksLikePendingImportCommand(rawText)) {
+      const draftRef = adminDb.collection("telegram_pending_imports").doc(chatIdStr);
+      const draftSnap = await draftRef.get();
+      if (draftSnap.exists && draftSnap.data()?.orgId === orgId) {
+        const productsSnap2 = await adminDb.collection("products").where("organization_id", "==", orgId).get();
+        const products2 = productsSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const draftAction = applyPendingPhotoImportEdit(
+          rawText,
+          draftSnap.data(),
+          products2
+        );
+        if (draftAction?.action === "cancel") {
+          await draftRef.delete();
+          await sendTelegramMessage(chatId, "\u{1F5D1}\uFE0F Carga de factura cancelada. No se modific\xF3 el inventario.");
+          return { status: 200, body: { ok: true, intent: "photo_invoice_cancelled" } };
+        }
+        if (draftAction?.action === "confirm") {
+          return await commitPendingPhotoImport({
+            adminDb,
+            chatId,
+            chatIdStr,
+            orgId,
+            orgName,
+            draft: draftAction.draft,
+            products: products2,
+            senderLabel
+          });
+        }
+        if (draftAction?.action === "edited") {
+          await draftRef.set(draftAction.draft);
+          const { html, replyMarkup } = formatPendingPhotoImportPreview(orgName, draftAction.draft);
+          await sendTelegramMessage(chatId, html, replyMarkup);
+          return { status: 200, body: { ok: true, intent: "photo_invoice_edited" } };
+        }
+      }
+    }
     const intent = detectMessageIntent(rawText);
     const needsProducts = intent !== "debt_query" && intent !== "debt_summary" && intent !== "debt_payment" && intent !== "set_customer_tier";
     const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "set_customer_tier";
@@ -219364,6 +219918,7 @@ Prueba escribiendo as\xED:
         newDebtUSD
       });
     }
+    const orderType = applyWholesaleTier ? "wholesale" : "retail";
     batch.set(adminDb.collection("sales").doc(saleId), {
       id: saleId,
       organization_id: orgId,
@@ -219378,6 +219933,7 @@ Prueba escribiendo as\xED:
       exchangeRate,
       paymentMethod,
       status: isFiado ? "fiado" : "saldada",
+      orderType,
       notes: `Registrado v\xEDa Telegram (${senderLabel})`,
       cashier: `Telegram: ${senderLabel}`,
       source: "telegram",
@@ -219392,9 +219948,10 @@ Prueba escribiendo as\xED:
       maximumFractionDigits: 2
     });
     let receipt = `\u2705 <b>${isFiado ? "Fiado registrado" : "Venta registrada"} en ${escapeHtml(orgName)}</b>
-${itemsLines}
+` + (orderType === "wholesale" ? `\u{1F3F7}\uFE0F <b>Pedido al Mayor / Revendedor</b>
+` : "") + `${itemsLines}
 \u{1F4B0} Total: <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsFormatted})`;
-    if (wholesaleApplied) {
+    if (wholesaleApplied && orderType !== "wholesale") {
       receipt += `
 \u{1F3F7}\uFE0F <i>Tarifa Revendedor aplicada</i>`;
     }
@@ -219415,7 +219972,8 @@ ${itemsLines}
         ticketNumber: nextTicketNumber,
         totalUSD,
         totalBs,
-        status: isFiado ? "fiado" : "saldada"
+        status: isFiado ? "fiado" : "saldada",
+        orderType
       }
     };
   } catch (err) {

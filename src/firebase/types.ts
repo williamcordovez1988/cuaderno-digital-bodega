@@ -133,6 +133,8 @@ export interface Product {
   costUSD: number;
   priceUSD: number;
   wholesalePrice?: number;
+  portionGrams?: number;
+  unitsPerKg?: number;
   marginPercent: number;
   currentStock: number;
   minStock: number;
@@ -213,6 +215,7 @@ export interface Sale {
   exchangeRate: number;
   paymentMethod: PaymentMethod;
   status: 'saldada' | 'fiado';
+  orderType?: 'wholesale' | 'retail';
   notes?: string;
   cashier: string;
 }

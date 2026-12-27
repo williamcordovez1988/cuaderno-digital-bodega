@@ -591,7 +591,13 @@ export const HistorialDia: React.FC<HistorialDiaProps> = ({
                     </div>
 
                     {/* Método de Pago y Acciones Rápidas */}
-                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                    <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+                      {sale.orderType === 'wholesale' && (
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-[#e7eeff] text-[#0051d5] border border-[#0051d5]/25 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[14px]">storefront</span>
+                          <span>Mayor / Revendedor</span>
+                        </span>
+                      )}
                       <span
                         className={`px-3 py-1 rounded-full text-xs font-extrabold flex items-center gap-1.5 ${methodStyle.badge}`}
                       >
