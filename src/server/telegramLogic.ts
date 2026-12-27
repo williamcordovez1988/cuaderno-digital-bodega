@@ -185,6 +185,7 @@ async function downloadTelegramFileAsBase64(
 
 export type MessageIntent =
   | 'delete_ticket'
+  | 'cash_close'
   | 'debt_payment'
   | 'debt_summary'
   | 'debt_query'
@@ -194,6 +195,47 @@ export type MessageIntent =
   | 'stock_query'
   | 'inventory_add'
   | 'sale';
+
+export type CashClosePeriod = 'daily' | 'weekly' | 'monthly';
+
+export interface CashCloseCommand {
+  period: CashClosePeriod;
+  offset: number;
+}
+
+export function parseCashCloseCommand(rawText: string): CashCloseCommand | null {
+  const normClean = normalizeStr(rawText)
+    .replace(/[¿?!¡.,:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!normClean) return null;
+
+  if (
+    /\b(vendi|vende|venta|compro|compre|inventario|productos|deudas|deudores|fiados|elimina|borra|anula)\b/.test(
+      normClean
+    )
+  ) {
+    return null;
+  }
+
+  const hasCashCloseTrigger =
+    /\b(cierre|cuadre)\b/.test(normClean) ||
+    (/\bresumen\b/.test(normClean) && /\b(caja|hoy|ayer|diario|semana|semanal|mes|mensual)\b/.test(normClean));
+
+  if (!hasCashCloseTrigger) return null;
+
+  const isPrevious = /\b(ayer|pasada|pasado|anterior)\b/.test(normClean);
+  const offset = isPrevious ? -1 : 0;
+
+  if (/\b(mes|mensual)\b/.test(normClean)) {
+    return { period: 'monthly', offset };
+  }
+  if (/\b(semana|semanal)\b/.test(normClean)) {
+    return { period: 'weekly', offset };
+  }
+  return { period: 'daily', offset };
+}
 
 export function parseLocalizedNumber(rawNum: string): number {
   const s = (rawNum || '').replace(/\s+/g, '');
@@ -683,6 +725,10 @@ export function detectMessageIntent(rawText: string): MessageIntent {
     return 'debt_payment';
   }
 
+  if (parseCashCloseCommand(rawText) !== null) {
+    return 'cash_close';
+  }
+
   if (isDebtSummaryQuery(rawText)) {
     return 'debt_summary';
   }
@@ -1144,6 +1190,325 @@ export function formatAllDebtsMessage(
     `🧾 ${activeTicketCount} ticket(s) activo(s) • ${activeDebtorCount} deudor(es)`;
 
   return msg;
+}
+
+// ---------------------------------------------------------------------------
+// CIERRES DE CAJA (DIARIO / SEMANAL / MENSUAL) EN AMERICA/CARACAS
+// ---------------------------------------------------------------------------
+
+const CARACAS_OFFSET_MS = 4 * 60 * 60 * 1000;
+const MONTH_NAMES_ES = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+];
+
+function formatDDMMYYYY(utcWallDate: Date): string {
+  const dd = String(utcWallDate.getUTCDate()).padStart(2, '0');
+  const mm = String(utcWallDate.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = utcWallDate.getUTCFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+export interface CaracasPeriodWindow {
+  period: CashClosePeriod;
+  offset: number;
+  startMs: number;
+  endMs: number;
+  title: string;
+  rangeText: string;
+}
+
+export function getCaracasPeriodWindow(
+  period: CashClosePeriod,
+  offset = 0,
+  referenceDate = new Date()
+): CaracasPeriodWindow {
+  // America/Caracas is fixed UTC-4 all year round
+  const wallNow = new Date(referenceDate.getTime() - CARACAS_OFFSET_MS);
+  const y = wallNow.getUTCFullYear();
+  const m = wallNow.getUTCMonth();
+  const d = wallNow.getUTCDate();
+  const dayOfWeek = wallNow.getUTCDay(); // 0=Sun..6=Sat
+
+  if (period === 'weekly') {
+    const daysFromMonday = (dayOfWeek + 6) % 7;
+    const startWall = new Date(Date.UTC(y, m, d - daysFromMonday + offset * 7, 0, 0, 0, 0));
+    const endWall = new Date(
+      Date.UTC(
+        startWall.getUTCFullYear(),
+        startWall.getUTCMonth(),
+        startWall.getUTCDate() + 6,
+        23,
+        59,
+        59,
+        999
+      )
+    );
+    const title = offset === -1 ? 'Cierre Semanal (Semana pasada)' : 'Cierre Semanal';
+    return {
+      period,
+      offset,
+      startMs: startWall.getTime() + CARACAS_OFFSET_MS,
+      endMs: endWall.getTime() + CARACAS_OFFSET_MS,
+      title,
+      rangeText: `${formatDDMMYYYY(startWall)} al ${formatDDMMYYYY(endWall)}`,
+    };
+  }
+
+  if (period === 'monthly') {
+    const startWall = new Date(Date.UTC(y, m + offset, 1, 0, 0, 0, 0));
+    const ty = startWall.getUTCFullYear();
+    const tm = startWall.getUTCMonth();
+    const lastDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+    const endWall = new Date(Date.UTC(ty, tm, lastDay, 23, 59, 59, 999));
+    const monthTitle = `${MONTH_NAMES_ES[tm]} ${ty}`;
+    const title = offset === -1 ? `Cierre Mensual (${monthTitle})` : `Cierre Mensual (${monthTitle})`;
+    return {
+      period,
+      offset,
+      startMs: startWall.getTime() + CARACAS_OFFSET_MS,
+      endMs: endWall.getTime() + CARACAS_OFFSET_MS,
+      title,
+      rangeText: `${formatDDMMYYYY(startWall)} al ${formatDDMMYYYY(endWall)}`,
+    };
+  }
+
+  // Daily
+  const startWall = new Date(Date.UTC(y, m, d + offset, 0, 0, 0, 0));
+  const endWall = new Date(
+    Date.UTC(startWall.getUTCFullYear(), startWall.getUTCMonth(), startWall.getUTCDate(), 23, 59, 59, 999)
+  );
+  const title = offset === -1 ? 'Cierre de Caja (Ayer)' : 'Cierre de Caja Diario';
+  return {
+    period: 'daily',
+    offset,
+    startMs: startWall.getTime() + CARACAS_OFFSET_MS,
+    endMs: endWall.getTime() + CARACAS_OFFSET_MS,
+    title,
+    rangeText: formatDDMMYYYY(startWall),
+  };
+}
+
+export function resolveRecordTimestampMs(doc: any, referenceDate = new Date()): number | null {
+  if (!doc || typeof doc !== 'object') return null;
+
+  const tryParseTimestampField = (val: any): number | null => {
+    if (!val) return null;
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val?.toMillis === 'function') return val.toMillis();
+    if (typeof val?._seconds === 'number') return val._seconds * 1000;
+    if (typeof val === 'string') {
+      const parsed = Date.parse(val);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return null;
+  };
+
+  const fromCreatedAt = tryParseTimestampField(doc.createdAt) ?? tryParseTimestampField(doc.timestamp);
+  if (fromCreatedAt !== null) return fromCreatedAt;
+
+  // Embedded epoch in ID (e.g. "sale-176...", "led-176...", "ledger-176...")
+  if (typeof doc.id === 'string') {
+    const idEpoch = doc.id.match(/(?:sale|led|ledger)-(\d{12,15})/);
+    if (idEpoch?.[1]) {
+      const ms = Number(idEpoch[1]);
+      if (Number.isFinite(ms) && ms > 1_000_000_000_000) return ms;
+    }
+  }
+
+  // Explicit date string (YYYY-MM-DD or DD/MM/YYYY)
+  if (typeof doc.date === 'string') {
+    const isoDate = doc.date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoDate) {
+      return (
+        Date.UTC(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]), 12, 0, 0) +
+        CARACAS_OFFSET_MS
+      );
+    }
+    const latamDate = doc.date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (latamDate) {
+      return (
+        Date.UTC(Number(latamDate[3]), Number(latamDate[2]) - 1, Number(latamDate[1]), 12, 0, 0) +
+        CARACAS_OFFSET_MS
+      );
+    }
+  }
+
+  const fromUpdatedAt = tryParseTimestampField(doc.updatedAt);
+  if (fromUpdatedAt !== null) return fromUpdatedAt;
+
+  if (typeof doc.date === 'string' && normalizeStr(doc.date).includes('hoy')) {
+    return referenceDate.getTime();
+  }
+
+  return null;
+}
+
+function normalizePaymentMethodLabel(rawMethod?: string): string {
+  const norm = normalizeStr(String(rawMethod || ''));
+  if (!norm) return 'Efectivo';
+  if (norm.includes('pago movil') || norm.includes('pago_movil') || norm.includes('pagomovil')) {
+    return 'Pago Móvil';
+  }
+  if (norm.includes('transfer')) return 'Transferencia';
+  if (norm.includes('zelle')) return 'Zelle';
+  if (norm.includes('binance') || norm.includes('usdt')) return 'Binance / USDT';
+  if (norm.includes('biopago')) return 'Biopago';
+  if (norm.includes('punto') || norm.includes('tarjeta') || norm.includes('debito')) {
+    return 'Punto de Venta';
+  }
+  if (norm.includes('efectivo_bs') || norm.includes('efectivo bs')) return 'Efectivo Bs';
+  if (norm.includes('efectivo_usd') || norm.includes('efectivo $') || norm.includes('divisa')) {
+    return 'Efectivo $';
+  }
+  if (norm.includes('efectivo')) return 'Efectivo';
+  return String(rawMethod).trim();
+}
+
+export function formatCashCloseMessage(
+  orgName: string,
+  sales: any[],
+  ledgerEntries: any[],
+  exchangeRate: number,
+  cmd: CashCloseCommand,
+  referenceDate = new Date()
+): string {
+  const window = getCaracasPeriodWindow(cmd.period, cmd.offset, referenceDate);
+
+  const periodSales = sales.filter((s) => {
+    if (!s || s.deleted === true) return false;
+    const st = normalizeStr(String(s.status || ''));
+    if (st === 'anulada' || st === 'eliminada' || st === 'cancelada') return false;
+    const ts = resolveRecordTimestampMs(s, referenceDate);
+    return ts !== null && ts >= window.startMs && ts <= window.endMs;
+  });
+
+  const periodAbonos = ledgerEntries.filter((l) => {
+    if (!l || l.deleted === true || l.type !== 'abono') return false;
+    const ts = resolveRecordTimestampMs(l, referenceDate);
+    return ts !== null && ts >= window.startMs && ts <= window.endMs;
+  });
+
+  if (periodSales.length === 0 && periodAbonos.length === 0) {
+    return (
+      `📊 <b>${escapeHtml(window.title)} — ${escapeHtml(orgName)}</b>\n` +
+      `📅 Período: ${escapeHtml(window.rangeText)}\n\n` +
+      `ℹ️ No hay ventas ni abonos registrados en este período.`
+    );
+  }
+
+  let cashSalesCount = 0;
+  let cashSalesUSD = 0;
+  let cashSalesBs = 0;
+
+  let fiadoSalesCount = 0;
+  let fiadoSalesUSD = 0;
+  let fiadoSalesBs = 0;
+
+  let wholesaleCount = 0;
+  let wholesaleUSD = 0;
+  let wholesaleBs = 0;
+
+  let retailCount = 0;
+  let retailUSD = 0;
+  let retailBs = 0;
+
+  for (const s of periodSales) {
+    const usd = Number(s.totalUSD || 0);
+    const bs =
+      Number(s.totalBs || 0) > 0
+        ? Number(s.totalBs)
+        : Number((usd * exchangeRate).toFixed(2));
+    const isFiado = s.paymentMethod === 'fiado' || s.status === 'fiado';
+
+    if (isFiado) {
+      fiadoSalesCount += 1;
+      fiadoSalesUSD += usd;
+      fiadoSalesBs += bs;
+    } else {
+      cashSalesCount += 1;
+      cashSalesUSD += usd;
+      cashSalesBs += bs;
+    }
+
+    if (s.orderType === 'wholesale') {
+      wholesaleCount += 1;
+      wholesaleUSD += usd;
+      wholesaleBs += bs;
+    } else {
+      retailCount += 1;
+      retailUSD += usd;
+      retailBs += bs;
+    }
+  }
+
+  let totalAbonosUSD = 0;
+  let totalAbonosBs = 0;
+  const abonosByMethod = new Map<string, { count: number; usd: number; bs: number }>();
+
+  for (const a of periodAbonos) {
+    const usd = Number(a.amountUSD || 0);
+    const bs =
+      Number(a.amountBs || 0) > 0
+        ? Number(a.amountBs)
+        : Number((usd * exchangeRate).toFixed(2));
+    totalAbonosUSD += usd;
+    totalAbonosBs += bs;
+
+    const methodName = normalizePaymentMethodLabel(a.paymentMethod);
+    const bucket = abonosByMethod.get(methodName) || { count: 0, usd: 0, bs: 0 };
+    bucket.count += 1;
+    bucket.usd += usd;
+    bucket.bs += bs;
+    abonosByMethod.set(methodName, bucket);
+  }
+
+  const fmtBs = (v: number) =>
+    Number(v.toFixed(2)).toLocaleString('es-VE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+
+  const totalCollectedUSD = Number((cashSalesUSD + totalAbonosUSD).toFixed(2));
+  const totalCollectedBs = Number((cashSalesBs + totalAbonosBs).toFixed(2));
+  const totalBilledUSD = Number((cashSalesUSD + fiadoSalesUSD).toFixed(2));
+  const totalBilledBs = Number((cashSalesBs + fiadoSalesBs).toFixed(2));
+
+  const abonosLines =
+    abonosByMethod.size > 0
+      ? Array.from(abonosByMethod.entries())
+          .sort((a, b) => b[1].usd - a[1].usd)
+          .map(
+            ([method, val]) =>
+              `• ${escapeHtml(method)} (${val.count}): <b>$${val.usd.toFixed(2)}</b> (Bs. ${fmtBs(val.bs)})`
+          )
+          .join('\n')
+      : '• <i>Sin abonos registrados en este período</i>';
+
+  return (
+    `📊 <b>${escapeHtml(window.title)} — ${escapeHtml(orgName)}</b>\n` +
+    `📅 Período: <b>${escapeHtml(window.rangeText)}</b> (Hora Venezuela)\n` +
+    `🧾 Tickets emitidos: <b>${periodSales.length}</b>\n\n` +
+    `💵 <b>Ventas de Contado (${cashSalesCount}):</b> $${cashSalesUSD.toFixed(2)} (Bs. ${fmtBs(cashSalesBs)})\n` +
+    `📒 <b>Fiados / Crédito (${fiadoSalesCount}):</b> $${fiadoSalesUSD.toFixed(2)} (Bs. ${fmtBs(fiadoSalesBs)})\n\n` +
+    `🏷️ <b>Desglose Mayor vs. Detal:</b>\n` +
+    `• Mayor / Revendedores (${wholesaleCount}): $${wholesaleUSD.toFixed(2)} (Bs. ${fmtBs(wholesaleBs)})\n` +
+    `• Detal (${retailCount}): $${retailUSD.toFixed(2)} (Bs. ${fmtBs(retailBs)})\n\n` +
+    `💳 <b>Abonos recibidos (${periodAbonos.length} — $${totalAbonosUSD.toFixed(2)}):</b>\n` +
+    `${abonosLines}\n\n` +
+    `📈 Total facturado: $${totalBilledUSD.toFixed(2)} (Bs. ${fmtBs(totalBilledBs)})\n` +
+    `💰 <b>Total estimado en caja / cobranza:</b> <b>$${totalCollectedUSD.toFixed(2)}</b> (Bs. ${fmtBs(totalCollectedBs)})`
+  );
 }
 
 export function formatInventorySummaryMessage(
@@ -2110,6 +2475,7 @@ export async function registerDebtPayment(params: {
     details: `Abono registrado vía Telegram (${cmd.paymentMethod}${cmd.reference ? ` • Ref: ${cmd.reference}` : ''}) — Por: ${senderLabel}`,
     previousDebtUSD: prevDebtUSD,
     newDebtUSD,
+    createdAt: nowIso,
     source: 'telegram',
     telegramChatId: chatIdStr,
   });
@@ -2486,6 +2852,7 @@ export async function handleTelegramWebhook(
       intent !== 'debt_query' &&
       intent !== 'debt_summary' &&
       intent !== 'debt_payment' &&
+      intent !== 'cash_close' &&
       intent !== 'set_customer_tier';
     const needsCustomers =
       intent === 'sale' ||
@@ -2499,9 +2866,13 @@ export async function handleTelegramWebhook(
       intent === 'delete_ticket' ||
       intent === 'debt_query' ||
       intent === 'debt_summary' ||
-      intent === 'debt_payment';
+      intent === 'debt_payment' ||
+      intent === 'cash_close';
     const needsLedger =
-      intent === 'delete_ticket' || intent === 'debt_query' || intent === 'debt_payment';
+      intent === 'delete_ticket' ||
+      intent === 'debt_query' ||
+      intent === 'debt_payment' ||
+      intent === 'cash_close';
 
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
       needsProducts
@@ -2681,6 +3052,25 @@ export async function handleTelegramWebhook(
         exchangeRate,
         senderLabel,
       });
+    }
+
+    // -----------------------------------------------------------------------
+    // 2.27 CIERRE DE CAJA (DIARIO / SEMANAL / MENSUAL)
+    // -----------------------------------------------------------------------
+    if (intent === 'cash_close') {
+      const cmd = parseCashCloseCommand(rawText) || { period: 'daily', offset: 0 };
+      const closeHtml = formatCashCloseMessage(
+        orgName,
+        sales,
+        ledgerEntries,
+        exchangeRate,
+        cmd
+      );
+      await sendTelegramMessage(chatId, closeHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: 'cash_close', orgId, period: cmd.period, offset: cmd.offset },
+      };
     }
 
     // -----------------------------------------------------------------------
@@ -3282,6 +3672,7 @@ export async function handleTelegramWebhook(
       orderType,
       notes: `Registrado vía Telegram (${senderLabel})`,
       cashier: `Telegram: ${senderLabel}`,
+      createdAt: nowIso,
       source: 'telegram',
       telegramChatId: chatIdStr,
     });

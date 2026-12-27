@@ -217650,6 +217650,26 @@ async function downloadTelegramFileAsBase64(fileId) {
   const mimeType = lower2.endsWith(".png") ? "image/png" : lower2.endsWith(".webp") ? "image/webp" : "image/jpeg";
   return { base64, mimeType };
 }
+function parseCashCloseCommand(rawText) {
+  const normClean = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normClean) return null;
+  if (/\b(vendi|vende|venta|compro|compre|inventario|productos|deudas|deudores|fiados|elimina|borra|anula)\b/.test(
+    normClean
+  )) {
+    return null;
+  }
+  const hasCashCloseTrigger = /\b(cierre|cuadre)\b/.test(normClean) || /\bresumen\b/.test(normClean) && /\b(caja|hoy|ayer|diario|semana|semanal|mes|mensual)\b/.test(normClean);
+  if (!hasCashCloseTrigger) return null;
+  const isPrevious = /\b(ayer|pasada|pasado|anterior)\b/.test(normClean);
+  const offset = isPrevious ? -1 : 0;
+  if (/\b(mes|mensual)\b/.test(normClean)) {
+    return { period: "monthly", offset };
+  }
+  if (/\b(semana|semanal)\b/.test(normClean)) {
+    return { period: "weekly", offset };
+  }
+  return { period: "daily", offset };
+}
 function parseLocalizedNumber(rawNum) {
   const s2 = (rawNum || "").replace(/\s+/g, "");
   if (!s2) return NaN;
@@ -217980,6 +218000,9 @@ function detectMessageIntent(rawText) {
   }
   if (parseDebtPaymentCommand(rawText, 877.9) !== null) {
     return "debt_payment";
+  }
+  if (parseCashCloseCommand(rawText) !== null) {
+    return "cash_close";
   }
   if (isDebtSummaryQuery(rawText)) {
     return "debt_summary";
@@ -218318,6 +218341,245 @@ ${lines.join("\n")}`;
 \u{1F4CA} <b>Total general por cobrar:</b> <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsStr})
 \u{1F9FE} ${activeTicketCount} ticket(s) activo(s) \u2022 ${activeDebtorCount} deudor(es)`;
   return msg;
+}
+var CARACAS_OFFSET_MS = 4 * 60 * 60 * 1e3;
+var MONTH_NAMES_ES = [
+  "Enero",
+  "Febrero",
+  "Marzo",
+  "Abril",
+  "Mayo",
+  "Junio",
+  "Julio",
+  "Agosto",
+  "Septiembre",
+  "Octubre",
+  "Noviembre",
+  "Diciembre"
+];
+function formatDDMMYYYY(utcWallDate) {
+  const dd = String(utcWallDate.getUTCDate()).padStart(2, "0");
+  const mm = String(utcWallDate.getUTCMonth() + 1).padStart(2, "0");
+  const yyyy = utcWallDate.getUTCFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+function getCaracasPeriodWindow(period, offset = 0, referenceDate = /* @__PURE__ */ new Date()) {
+  const wallNow = new Date(referenceDate.getTime() - CARACAS_OFFSET_MS);
+  const y = wallNow.getUTCFullYear();
+  const m2 = wallNow.getUTCMonth();
+  const d = wallNow.getUTCDate();
+  const dayOfWeek = wallNow.getUTCDay();
+  if (period === "weekly") {
+    const daysFromMonday = (dayOfWeek + 6) % 7;
+    const startWall2 = new Date(Date.UTC(y, m2, d - daysFromMonday + offset * 7, 0, 0, 0, 0));
+    const endWall2 = new Date(
+      Date.UTC(
+        startWall2.getUTCFullYear(),
+        startWall2.getUTCMonth(),
+        startWall2.getUTCDate() + 6,
+        23,
+        59,
+        59,
+        999
+      )
+    );
+    const title2 = offset === -1 ? "Cierre Semanal (Semana pasada)" : "Cierre Semanal";
+    return {
+      period,
+      offset,
+      startMs: startWall2.getTime() + CARACAS_OFFSET_MS,
+      endMs: endWall2.getTime() + CARACAS_OFFSET_MS,
+      title: title2,
+      rangeText: `${formatDDMMYYYY(startWall2)} al ${formatDDMMYYYY(endWall2)}`
+    };
+  }
+  if (period === "monthly") {
+    const startWall2 = new Date(Date.UTC(y, m2 + offset, 1, 0, 0, 0, 0));
+    const ty = startWall2.getUTCFullYear();
+    const tm = startWall2.getUTCMonth();
+    const lastDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+    const endWall2 = new Date(Date.UTC(ty, tm, lastDay, 23, 59, 59, 999));
+    const monthTitle = `${MONTH_NAMES_ES[tm]} ${ty}`;
+    const title2 = offset === -1 ? `Cierre Mensual (${monthTitle})` : `Cierre Mensual (${monthTitle})`;
+    return {
+      period,
+      offset,
+      startMs: startWall2.getTime() + CARACAS_OFFSET_MS,
+      endMs: endWall2.getTime() + CARACAS_OFFSET_MS,
+      title: title2,
+      rangeText: `${formatDDMMYYYY(startWall2)} al ${formatDDMMYYYY(endWall2)}`
+    };
+  }
+  const startWall = new Date(Date.UTC(y, m2, d + offset, 0, 0, 0, 0));
+  const endWall = new Date(
+    Date.UTC(startWall.getUTCFullYear(), startWall.getUTCMonth(), startWall.getUTCDate(), 23, 59, 59, 999)
+  );
+  const title = offset === -1 ? "Cierre de Caja (Ayer)" : "Cierre de Caja Diario";
+  return {
+    period: "daily",
+    offset,
+    startMs: startWall.getTime() + CARACAS_OFFSET_MS,
+    endMs: endWall.getTime() + CARACAS_OFFSET_MS,
+    title,
+    rangeText: formatDDMMYYYY(startWall)
+  };
+}
+function resolveRecordTimestampMs(doc, referenceDate = /* @__PURE__ */ new Date()) {
+  if (!doc || typeof doc !== "object") return null;
+  const tryParseTimestampField = (val) => {
+    if (!val) return null;
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+    if (typeof val?.toMillis === "function") return val.toMillis();
+    if (typeof val?._seconds === "number") return val._seconds * 1e3;
+    if (typeof val === "string") {
+      const parsed = Date.parse(val);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return null;
+  };
+  const fromCreatedAt = tryParseTimestampField(doc.createdAt) ?? tryParseTimestampField(doc.timestamp);
+  if (fromCreatedAt !== null) return fromCreatedAt;
+  if (typeof doc.id === "string") {
+    const idEpoch = doc.id.match(/(?:sale|led|ledger)-(\d{12,15})/);
+    if (idEpoch?.[1]) {
+      const ms = Number(idEpoch[1]);
+      if (Number.isFinite(ms) && ms > 1e12) return ms;
+    }
+  }
+  if (typeof doc.date === "string") {
+    const isoDate = doc.date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoDate) {
+      return Date.UTC(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]), 12, 0, 0) + CARACAS_OFFSET_MS;
+    }
+    const latamDate = doc.date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (latamDate) {
+      return Date.UTC(Number(latamDate[3]), Number(latamDate[2]) - 1, Number(latamDate[1]), 12, 0, 0) + CARACAS_OFFSET_MS;
+    }
+  }
+  const fromUpdatedAt = tryParseTimestampField(doc.updatedAt);
+  if (fromUpdatedAt !== null) return fromUpdatedAt;
+  if (typeof doc.date === "string" && normalizeStr2(doc.date).includes("hoy")) {
+    return referenceDate.getTime();
+  }
+  return null;
+}
+function normalizePaymentMethodLabel(rawMethod) {
+  const norm = normalizeStr2(String(rawMethod || ""));
+  if (!norm) return "Efectivo";
+  if (norm.includes("pago movil") || norm.includes("pago_movil") || norm.includes("pagomovil")) {
+    return "Pago M\xF3vil";
+  }
+  if (norm.includes("transfer")) return "Transferencia";
+  if (norm.includes("zelle")) return "Zelle";
+  if (norm.includes("binance") || norm.includes("usdt")) return "Binance / USDT";
+  if (norm.includes("biopago")) return "Biopago";
+  if (norm.includes("punto") || norm.includes("tarjeta") || norm.includes("debito")) {
+    return "Punto de Venta";
+  }
+  if (norm.includes("efectivo_bs") || norm.includes("efectivo bs")) return "Efectivo Bs";
+  if (norm.includes("efectivo_usd") || norm.includes("efectivo $") || norm.includes("divisa")) {
+    return "Efectivo $";
+  }
+  if (norm.includes("efectivo")) return "Efectivo";
+  return String(rawMethod).trim();
+}
+function formatCashCloseMessage(orgName, sales, ledgerEntries, exchangeRate, cmd, referenceDate = /* @__PURE__ */ new Date()) {
+  const window2 = getCaracasPeriodWindow(cmd.period, cmd.offset, referenceDate);
+  const periodSales = sales.filter((s2) => {
+    if (!s2 || s2.deleted === true) return false;
+    const st = normalizeStr2(String(s2.status || ""));
+    if (st === "anulada" || st === "eliminada" || st === "cancelada") return false;
+    const ts = resolveRecordTimestampMs(s2, referenceDate);
+    return ts !== null && ts >= window2.startMs && ts <= window2.endMs;
+  });
+  const periodAbonos = ledgerEntries.filter((l) => {
+    if (!l || l.deleted === true || l.type !== "abono") return false;
+    const ts = resolveRecordTimestampMs(l, referenceDate);
+    return ts !== null && ts >= window2.startMs && ts <= window2.endMs;
+  });
+  if (periodSales.length === 0 && periodAbonos.length === 0) {
+    return `\u{1F4CA} <b>${escapeHtml(window2.title)} \u2014 ${escapeHtml(orgName)}</b>
+\u{1F4C5} Per\xEDodo: ${escapeHtml(window2.rangeText)}
+
+\u2139\uFE0F No hay ventas ni abonos registrados en este per\xEDodo.`;
+  }
+  let cashSalesCount = 0;
+  let cashSalesUSD = 0;
+  let cashSalesBs = 0;
+  let fiadoSalesCount = 0;
+  let fiadoSalesUSD = 0;
+  let fiadoSalesBs = 0;
+  let wholesaleCount = 0;
+  let wholesaleUSD = 0;
+  let wholesaleBs = 0;
+  let retailCount = 0;
+  let retailUSD = 0;
+  let retailBs = 0;
+  for (const s2 of periodSales) {
+    const usd = Number(s2.totalUSD || 0);
+    const bs = Number(s2.totalBs || 0) > 0 ? Number(s2.totalBs) : Number((usd * exchangeRate).toFixed(2));
+    const isFiado = s2.paymentMethod === "fiado" || s2.status === "fiado";
+    if (isFiado) {
+      fiadoSalesCount += 1;
+      fiadoSalesUSD += usd;
+      fiadoSalesBs += bs;
+    } else {
+      cashSalesCount += 1;
+      cashSalesUSD += usd;
+      cashSalesBs += bs;
+    }
+    if (s2.orderType === "wholesale") {
+      wholesaleCount += 1;
+      wholesaleUSD += usd;
+      wholesaleBs += bs;
+    } else {
+      retailCount += 1;
+      retailUSD += usd;
+      retailBs += bs;
+    }
+  }
+  let totalAbonosUSD = 0;
+  let totalAbonosBs = 0;
+  const abonosByMethod = /* @__PURE__ */ new Map();
+  for (const a of periodAbonos) {
+    const usd = Number(a.amountUSD || 0);
+    const bs = Number(a.amountBs || 0) > 0 ? Number(a.amountBs) : Number((usd * exchangeRate).toFixed(2));
+    totalAbonosUSD += usd;
+    totalAbonosBs += bs;
+    const methodName = normalizePaymentMethodLabel(a.paymentMethod);
+    const bucket = abonosByMethod.get(methodName) || { count: 0, usd: 0, bs: 0 };
+    bucket.count += 1;
+    bucket.usd += usd;
+    bucket.bs += bs;
+    abonosByMethod.set(methodName, bucket);
+  }
+  const fmtBs = (v) => Number(v.toFixed(2)).toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const totalCollectedUSD = Number((cashSalesUSD + totalAbonosUSD).toFixed(2));
+  const totalCollectedBs = Number((cashSalesBs + totalAbonosBs).toFixed(2));
+  const totalBilledUSD = Number((cashSalesUSD + fiadoSalesUSD).toFixed(2));
+  const totalBilledBs = Number((cashSalesBs + fiadoSalesBs).toFixed(2));
+  const abonosLines = abonosByMethod.size > 0 ? Array.from(abonosByMethod.entries()).sort((a, b) => b[1].usd - a[1].usd).map(
+    ([method, val]) => `\u2022 ${escapeHtml(method)} (${val.count}): <b>$${val.usd.toFixed(2)}</b> (Bs. ${fmtBs(val.bs)})`
+  ).join("\n") : "\u2022 <i>Sin abonos registrados en este per\xEDodo</i>";
+  return `\u{1F4CA} <b>${escapeHtml(window2.title)} \u2014 ${escapeHtml(orgName)}</b>
+\u{1F4C5} Per\xEDodo: <b>${escapeHtml(window2.rangeText)}</b> (Hora Venezuela)
+\u{1F9FE} Tickets emitidos: <b>${periodSales.length}</b>
+
+\u{1F4B5} <b>Ventas de Contado (${cashSalesCount}):</b> $${cashSalesUSD.toFixed(2)} (Bs. ${fmtBs(cashSalesBs)})
+\u{1F4D2} <b>Fiados / Cr\xE9dito (${fiadoSalesCount}):</b> $${fiadoSalesUSD.toFixed(2)} (Bs. ${fmtBs(fiadoSalesBs)})
+
+\u{1F3F7}\uFE0F <b>Desglose Mayor vs. Detal:</b>
+\u2022 Mayor / Revendedores (${wholesaleCount}): $${wholesaleUSD.toFixed(2)} (Bs. ${fmtBs(wholesaleBs)})
+\u2022 Detal (${retailCount}): $${retailUSD.toFixed(2)} (Bs. ${fmtBs(retailBs)})
+
+\u{1F4B3} <b>Abonos recibidos (${periodAbonos.length} \u2014 $${totalAbonosUSD.toFixed(2)}):</b>
+${abonosLines}
+
+\u{1F4C8} Total facturado: $${totalBilledUSD.toFixed(2)} (Bs. ${fmtBs(totalBilledBs)})
+\u{1F4B0} <b>Total estimado en caja / cobranza:</b> <b>$${totalCollectedUSD.toFixed(2)}</b> (Bs. ${fmtBs(totalCollectedBs)})`;
 }
 function formatInventorySummaryMessage(orgName, products, exchangeRate) {
   if (!products || products.length === 0) {
@@ -219026,6 +219288,7 @@ Indica el nombre completo para registrar el abono.`
     details: `Abono registrado v\xEDa Telegram (${cmd.paymentMethod}${cmd.reference ? ` \u2022 Ref: ${cmd.reference}` : ""}) \u2014 Por: ${senderLabel}`,
     previousDebtUSD: prevDebtUSD,
     newDebtUSD,
+    createdAt: nowIso,
     source: "telegram",
     telegramChatId: chatIdStr
   });
@@ -219318,10 +219581,10 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
       }
     }
     const intent = detectMessageIntent(rawText);
-    const needsProducts = intent !== "debt_query" && intent !== "debt_summary" && intent !== "debt_payment" && intent !== "set_customer_tier";
+    const needsProducts = intent !== "debt_query" && intent !== "debt_summary" && intent !== "debt_payment" && intent !== "cash_close" && intent !== "set_customer_tier";
     const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "set_customer_tier";
-    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment";
-    const needsLedger = intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment";
+    const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "cash_close";
+    const needsLedger = intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment" || intent === "cash_close";
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
       needsProducts ? adminDb.collection("products").where("organization_id", "==", orgId).get() : Promise.resolve(null),
       adminDb.collection("settings").doc(orgId).get(),
@@ -219466,6 +219729,21 @@ ${restoredLines.join("\n")}`;
         exchangeRate,
         senderLabel
       });
+    }
+    if (intent === "cash_close") {
+      const cmd = parseCashCloseCommand(rawText) || { period: "daily", offset: 0 };
+      const closeHtml = formatCashCloseMessage(
+        orgName,
+        sales,
+        ledgerEntries,
+        exchangeRate,
+        cmd
+      );
+      await sendTelegramMessage(chatId, closeHtml);
+      return {
+        status: 200,
+        body: { ok: true, intent: "cash_close", orgId, period: cmd.period, offset: cmd.offset }
+      };
     }
     if (intent === "debt_summary") {
       const summaryHtml = formatAllDebtsMessage(orgName, customers, sales, exchangeRate);
@@ -219936,6 +220214,7 @@ Prueba escribiendo as\xED:
       orderType,
       notes: `Registrado v\xEDa Telegram (${senderLabel})`,
       cashier: `Telegram: ${senderLabel}`,
+      createdAt: nowIso,
       source: "telegram",
       telegramChatId: chatIdStr
     });
