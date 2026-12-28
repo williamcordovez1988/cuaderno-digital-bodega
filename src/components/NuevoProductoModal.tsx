@@ -1,5 +1,28 @@
 import React, { useState, useEffect } from 'react';
-import { Product } from '../firebase/types';
+import { BarcodeFormat, Product } from '../firebase/types';
+
+function inferBarcodeFormat(rawCode: string): BarcodeFormat {
+  const trimmed = (rawCode || '').trim();
+  if (/^\d{13}$/.test(trimmed)) return 'EAN_13';
+  if (/^\d{12}$/.test(trimmed)) return 'UPC_A';
+  if (/^[A-Za-z0-9\-_.\/]+$/.test(trimmed) && trimmed.length >= 4) return 'CODE_128';
+  return 'OTHER';
+}
+
+function validateEanUpcCheckDigit(rawCode: string, format: BarcodeFormat): boolean | null {
+  const code = (rawCode || '').trim();
+  if (format === 'EAN_13' && /^\d{13}$/.test(code)) {
+    const digits = code.split('').map(Number);
+    const sum = digits.slice(0, 12).reduce((acc, d, idx) => acc + d * (idx % 2 === 0 ? 1 : 3), 0);
+    return (10 - (sum % 10)) % 10 === digits[12];
+  }
+  if (format === 'UPC_A' && /^\d{12}$/.test(code)) {
+    const digits = code.split('').map(Number);
+    const sum = digits.slice(0, 11).reduce((acc, d, idx) => acc + d * (idx % 2 === 0 ? 3 : 1), 0);
+    return (10 - (sum % 10)) % 10 === digits[11];
+  }
+  return null;
+}
 
 interface NuevoProductoModalProps {
   isOpen: boolean;
@@ -19,6 +42,7 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
   onShowToast
 }) => {
   const [barcode, setBarcode] = useState('');
+  const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormat>('EAN_13');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('Víveres Secos');
   const [unit, setUnit] = useState('paq.');
@@ -37,7 +61,9 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
 
   useEffect(() => {
     if (initialProduct) {
-      setBarcode(initialProduct.barcode || '');
+      const initBarcode = initialProduct.barcode || '';
+      setBarcode(initBarcode);
+      setBarcodeFormat(initialProduct.barcodeFormat || inferBarcodeFormat(initBarcode));
       setName(initialProduct.name);
       setCategory(initialProduct.category);
       setUnit(initialProduct.unit);
@@ -67,7 +93,9 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
           : ''
       );
     } else {
-      setBarcode(`759${Math.floor(1000000000 + Math.random() * 9000000000)}`);
+      const genCode = `759${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+      setBarcode(genCode);
+      setBarcodeFormat('EAN_13');
       setName('');
       setCategory('Víveres Secos');
       setUnit('paq.');
@@ -113,6 +141,7 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
   const handleSimulateScan = () => {
     const randomSKU = `759${Math.floor(1000000000 + Math.random() * 9000000000)}`;
     setBarcode(randomSKU);
+    setBarcodeFormat('EAN_13');
     onShowToast(`Código escaneado: ${randomSKU}`, 'qr_code_scanner');
   };
 
@@ -167,7 +196,8 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
         currentStock,
         minStock,
         supplier: supplier.trim() || 'Distribuidor General',
-        barcode,
+        barcode: barcode.trim(),
+        barcodeFormat: barcode.trim() ? barcodeFormat : undefined,
         pricingType,
         ...(pricingType === 'fixed_bs' ? { fixedPriceBs } : {}),
         updatedAt: new Date().toISOString()
@@ -182,8 +212,10 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
       );
 
       if (andCreateAnother) {
+        const nextGen = `759${Math.floor(1000000000 + Math.random() * 9000000000)}`;
         setName('');
-        setBarcode(`759${Math.floor(1000000000 + Math.random() * 9000000000)}`);
+        setBarcode(nextGen);
+        setBarcodeFormat('EAN_13');
         setCurrentStock(12);
         setWholesalePriceInput('');
         setPortionGramsInput('');
@@ -255,10 +287,22 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-7">
-                <label className="block text-xs font-semibold text-[#554336] mb-1">
-                  Código de Barras / SKU
-                </label>
+              <div className="sm:col-span-6">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-[#554336]">
+                    Código de Barras / SKU
+                  </label>
+                  {(() => {
+                    const check = validateEanUpcCheckDigit(barcode, barcodeFormat);
+                    if (check === true) {
+                      return <span className="text-[10px] font-bold text-[#006c4a]">✓ Checksum válido</span>;
+                    }
+                    if (check === false) {
+                      return <span className="text-[10px] font-bold text-[#ba1a1a]">⚠ Checksum inválido</span>;
+                    }
+                    return null;
+                  })()}
+                </div>
                 <div className="relative">
                   <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[#8d4b00] text-[18px]">
                     qr_code_scanner
@@ -266,13 +310,33 @@ export const NuevoProductoModal: React.FC<NuevoProductoModalProps> = ({
                   <input
                     type="text"
                     value={barcode}
-                    onChange={(e) => setBarcode(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBarcode(val);
+                      if (/^\d{13}$/.test(val.trim())) setBarcodeFormat('EAN_13');
+                      else if (/^\d{12}$/.test(val.trim())) setBarcodeFormat('UPC_A');
+                    }}
                     placeholder="7591031000123"
                     className="w-full pl-9 pr-3 py-2 rounded-lg bg-white text-[#111c2d] font-mono text-sm font-semibold border border-[#dbc2b0]/30 focus:outline-none focus:ring-2 focus:ring-[#8d4b00]"
                   />
                 </div>
               </div>
-              <div className="sm:col-span-5 flex items-end">
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-semibold text-[#554336] mb-1">
+                  Formato
+                </label>
+                <select
+                  value={barcodeFormat}
+                  onChange={(e) => setBarcodeFormat(e.target.value as BarcodeFormat)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-white text-[#111c2d] text-xs font-semibold border border-[#dbc2b0]/30 focus:outline-none focus:ring-2 focus:ring-[#8d4b00]"
+                >
+                  <option value="EAN_13">EAN-13</option>
+                  <option value="UPC_A">UPC-A</option>
+                  <option value="CODE_128">CODE-128</option>
+                  <option value="OTHER">Otro</option>
+                </select>
+              </div>
+              <div className="sm:col-span-3 flex items-end">
                 <button
                   type="button"
                   onClick={handleSimulateScan}

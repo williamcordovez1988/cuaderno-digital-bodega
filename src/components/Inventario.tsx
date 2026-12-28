@@ -47,12 +47,12 @@ export const Inventario: React.FC<InventarioProps> = ({
     let list = [...products];
 
     if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
+      const term = searchTerm.toLowerCase().trim();
       list = list.filter(
         (p) =>
           p.name.toLowerCase().includes(term) ||
           p.code.toLowerCase().includes(term) ||
-          p.barcode.includes(term) ||
+          (p.barcode || '').toLowerCase().includes(term) ||
           p.category.toLowerCase().includes(term)
       );
     }
@@ -435,7 +435,7 @@ export const Inventario: React.FC<InventarioProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar producto por nombre (ejemplo: 'arroz', 'pasta', 'azúcar')... (Alt + B)"
+              placeholder="Buscar producto por nombre, código SKU o código de barras... (Alt + B)"
               className="w-full pl-11 pr-10 py-2.5 rounded-xl bg-[#f0f3ff] text-[#111c2d] placeholder:text-[#554336]/70 text-xs font-medium border border-[#dbc2b0]/30 focus:outline-none focus:ring-2 focus:ring-[#8d4b00] focus:bg-white transition-all"
             />
             {searchTerm && (
@@ -620,6 +620,14 @@ export const Inventario: React.FC<InventarioProps> = ({
                               </div>
                               <div className="flex items-center gap-2 text-[11px] text-[#554336] mt-0.5 flex-wrap">
                                 <span className="font-mono text-[#8d4b00] font-semibold">{prod.code}</span>
+                                {prod.barcode && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="font-mono text-[10px] text-[#554336] bg-[#FAF8F5] px-1.5 py-0.2 rounded border border-[#dbc2b0]/30">
+                                      {prod.barcode}
+                                    </span>
+                                  </>
+                                )}
                                 <span>•</span>
                                 <span className="px-1.5 py-0.2 rounded bg-[#f0f3ff] text-[10px]">
                                   {prod.category}

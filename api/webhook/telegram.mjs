@@ -217545,11 +217545,105 @@ function singularizeToken(word) {
   if (word.length > 3 && word.endsWith("s")) return word.slice(0, -1);
   return word;
 }
+function normalizeBarcodeString(raw) {
+  const cleaned = String(raw || "").trim();
+  if (!cleaned) return "";
+  const compact = cleaned.replace(/[\s-]+/g, "");
+  if (/^\d+$/.test(compact)) return compact;
+  return cleaned.replace(/\s+/g, "").toUpperCase();
+}
+function detectAndValidateBarcode(rawBarcode, rawFormat, rawConfidence) {
+  const code = normalizeBarcodeString(rawBarcode);
+  const fmtUpper = String(rawFormat || "").trim().toUpperCase().replace(/-/g, "_");
+  let format = fmtUpper === "EAN_13" || fmtUpper === "EAN13" ? "EAN_13" : fmtUpper === "UPC_A" || fmtUpper === "UPCA" ? "UPC_A" : fmtUpper === "CODE_128" || fmtUpper === "CODE128" ? "CODE_128" : /^\d{13}$/.test(code) ? "EAN_13" : /^\d{12}$/.test(code) ? "UPC_A" : /^[A-Z0-9\-_.\/]{4,}$/.test(code) ? "CODE_128" : "OTHER";
+  let checksumValid = null;
+  let reason;
+  if (!code) {
+    return {
+      code: "",
+      format: "OTHER",
+      checksumValid: false,
+      confidence: "low",
+      needsManualReview: true,
+      reason: "No se detect\xF3 ning\xFAn c\xF3digo legible"
+    };
+  }
+  if (format === "EAN_13") {
+    if (!/^\d{13}$/.test(code)) {
+      checksumValid = false;
+      reason = `Longitud EAN-13 inv\xE1lida (${code.length} d\xEDgitos)`;
+      if (/^\d{12}$/.test(code)) {
+        format = "UPC_A";
+      }
+    } else {
+      const digits = code.split("").map(Number);
+      const sum = digits.slice(0, 12).reduce((acc, d, idx) => acc + d * (idx % 2 === 0 ? 1 : 3), 0);
+      const expectedCheck = (10 - sum % 10) % 10;
+      checksumValid = expectedCheck === digits[12];
+      if (!checksumValid) {
+        reason = `D\xEDgito verificador EAN-13 inv\xE1lido (esperado ${expectedCheck}, le\xEDdo ${digits[12]})`;
+      }
+    }
+  }
+  if (format === "UPC_A") {
+    if (!/^\d{12}$/.test(code)) {
+      checksumValid = false;
+      reason = `Longitud UPC-A inv\xE1lida (${code.length} d\xEDgitos)`;
+    } else {
+      const digits = code.split("").map(Number);
+      const sum = digits.slice(0, 11).reduce((acc, d, idx) => acc + d * (idx % 2 === 0 ? 3 : 1), 0);
+      const expectedCheck = (10 - sum % 10) % 10;
+      checksumValid = expectedCheck === digits[11];
+      if (!checksumValid) {
+        reason = `D\xEDgito verificador UPC-A inv\xE1lido (esperado ${expectedCheck}, le\xEDdo ${digits[11]})`;
+      }
+    }
+  }
+  let confidence = "high";
+  if (typeof rawConfidence === "number") {
+    confidence = rawConfidence < 0.7 ? "low" : rawConfidence < 0.9 ? "medium" : "high";
+  } else if (typeof rawConfidence === "string") {
+    const cNorm = normalizeStr2(rawConfidence);
+    if (cNorm === "low" || cNorm === "baja" || cNorm === "dudosa") confidence = "low";
+    else if (cNorm === "medium" || cNorm === "media") confidence = "medium";
+    else if (cNorm === "high" || cNorm === "alta") confidence = "high";
+  }
+  const needsManualReview = checksumValid === false || confidence === "low";
+  if (!reason && confidence === "low") {
+    reason = "Lectura con baja confianza en la foto";
+  }
+  return {
+    code,
+    format,
+    checksumValid,
+    confidence,
+    needsManualReview,
+    ...reason ? { reason } : {}
+  };
+}
+function findProductByBarcode(products, rawBarcode) {
+  const cleanCode = normalizeBarcodeString(rawBarcode);
+  if (!cleanCode || !Array.isArray(products)) return void 0;
+  const exact = products.find((p) => normalizeBarcodeString(p.barcode) === cleanCode);
+  if (exact) return exact;
+  if (/^\d{12}$/.test(cleanCode)) {
+    const eanEquiv = `0${cleanCode}`;
+    const matchUpc = products.find((p) => normalizeBarcodeString(p.barcode) === eanEquiv);
+    if (matchUpc) return matchUpc;
+  } else if (/^0\d{12}$/.test(cleanCode)) {
+    const upcEquiv = cleanCode.slice(1);
+    const matchEan = products.find((p) => normalizeBarcodeString(p.barcode) === upcEquiv);
+    if (matchEan) return matchEan;
+  }
+  return products.find((p) => normalizeBarcodeString(p.code) === cleanCode);
+}
 function findMatchingProduct(products, rawName, productId) {
   if (productId) {
     const byId = products.find((p) => p.id === productId);
     if (byId) return byId;
   }
+  const byBarcode = findProductByBarcode(products, rawName);
+  if (byBarcode) return byBarcode;
   const normQuery = normalizeStr2(rawName);
   if (!normQuery) return void 0;
   const exact = products.find((p) => normalizeStr2(p.name) === normQuery || normalizeStr2(p.code) === normQuery);
@@ -217650,6 +217744,43 @@ async function downloadTelegramFileAsBase64(fileId, botTokenOverride) {
   const lower2 = filePath.toLowerCase();
   const mimeType = lower2.endsWith(".png") ? "image/png" : lower2.endsWith(".webp") ? "image/webp" : "image/jpeg";
   return { base64, mimeType };
+}
+function parseOpenOrderCommand(rawText) {
+  const trimmed = (rawText || "").trim();
+  const origClean = trimmed.replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
+  const normClean = normalizeStr2(origClean);
+  if (!normClean) return null;
+  const match2 = origClean.match(
+    /^(?:abrir|abre|iniciar|inicia|empezar|empieza|crear|nueva)\s+(?:una?\s+)?(?:orden|cuenta|carrito|pedido)(?:\s+(?:al\s+mayor|mayorista|revendedor|detal|de\s+contado|contado|fiado))?(?:\s+(?:para|a|de)\s+(.+)|\s+(.+))?$/i
+  );
+  if (!match2) return null;
+  const rawCustomer = String(match2[1] || match2[2] || "").trim();
+  const isWholesale = /\b(al\s+mayor|mayorista|revendedor(?:es)?)\b/i.test(normClean);
+  const cleanedCustomer = rawCustomer.replace(/\b(al\s+mayor|mayorista|revendedor(?:es)?|contado|de\s+contado|en\s+efectivo|fiado)\b/gi, "").replace(/\s+/g, " ").trim();
+  const isExplicitCash = /\b(contado|efectivo|consumidor\s+final)\b/i.test(normClean);
+  const customerName = cleanedCustomer && !/^(?:contado|efectivo|consumidor\s+final)$/i.test(normalizeStr2(cleanedCustomer)) ? cleanedCustomer.split(" ").map((w) => w.length > 0 ? w[0].toUpperCase() + w.slice(1) : w).join(" ") : "Consumidor Final";
+  const isFiado = customerName !== "Consumidor Final" && !isExplicitCash;
+  return {
+    customerName,
+    isFiado,
+    isWholesale
+  };
+}
+function extractStandaloneBarcode(rawText) {
+  const trimmed = (rawText || "").trim();
+  if (!trimmed) return null;
+  const norm = normalizeStr2(trimmed);
+  const prefixMatch = norm.match(
+    /^(?:escanear|escanea|codigo(?:\s+de\s+barras)?|barra|barcode|sku)\s*[:#]?\s*([a-z0-9\-_.\/]{4,32})$/i
+  );
+  if (prefixMatch?.[1]) {
+    return normalizeBarcodeString(prefixMatch[1]);
+  }
+  const compact = trimmed.replace(/[\s-]+/g, "");
+  if (/^\d{8,14}$/.test(compact)) {
+    return compact;
+  }
+  return null;
 }
 function isHelpCommand(rawText) {
   const normClean = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
@@ -218045,6 +218176,12 @@ function isDebtSummaryQuery(rawText) {
 function detectMessageIntent(rawText) {
   if (isHelpCommand(rawText)) {
     return "help";
+  }
+  if (parseOpenOrderCommand(rawText) !== null) {
+    return "open_order";
+  }
+  if (extractStandaloneBarcode(rawText) !== null) {
+    return "barcode_lookup";
   }
   if (extractTicketNumber(rawText) !== null) {
     return "delete_ticket";
@@ -218725,13 +218862,15 @@ function formatHelpMenuMessage(orgName, isLidaSnacks) {
 ` : `\u{1F916} <b>Gu\xEDa de comandos de tu bodega</b>
 
 `;
-  return header + `\u{1F4E6} <b>Inventario:</b>
+  return header + `\u{1F4E6} <b>Inventario y C\xF3digos de Barras:</b>
 \u2022 Cargar por texto: <i>"Agregar inventario: 30 man\xED salado a $1.30, mayor $1.10"</i>
-\u2022 Cargar por <b>foto de factura</b>: env\xEDa la foto (con o sin aclaraci\xF3n) para convertir kg/g a bolsitas y confirmar.
+\u2022 Escaneo por <b>foto de c\xF3digo de barras</b>: env\xEDa la foto sin texto para consultar precio, sumar stock, cargar a orden o crear el producto.
+\u2022 Cargar por <b>foto de factura</b>: env\xEDa la foto de tu factura/compra para convertir kg/g a bolsitas y confirmar.
 \u2022 Consultar general o puntual: <i>"Ver inventario"</i> / <i>"\xBFCu\xE1nto queda de man\xED?"</i>
 
-\u{1F6D2} <b>Ventas, Fiados y Pedidos al Mayor:</b>
-\u2022 Venta o fiado detal: <i>"Vend\xED 2 harinas pan"</i> / <i>"Fiado a Pedro 3 refrescos"</i>
+\u{1F6D2} <b>Ventas, Fiados, \xD3rdenes Abiertas y Mayoristas:</b>
+\u2022 Venta o fiado directo: <i>"Vend\xED 2 harinas pan"</i> / <i>"Fiado a Pedro 3 refrescos"</i>
+\u2022 Orden acumulable (varios \xEDtems en 1 ticket): <i>"Abrir orden para Pedro"</i> / <i>"Nueva cuenta Mar\xEDa"</i>
 \u2022 Pedido revendedor (descuenta del mismo stock y genera nota reenviable): <i>"Pedido al mayor para Mam\xE1 de Mariana: 10 man\xED salado"</i>
 
 \u{1F9FE} <b>Tickets:</b>
@@ -219131,28 +219270,44 @@ function buildPendingImportItem(raw, catalogProducts, exchangeRate) {
     projectedStock
   };
 }
-async function parseInvoicePhotoWithOpenAI(base64, mimeType, caption, catalog, exchangeRate) {
+function hasClearInvoiceOrActionCaption(caption) {
+  const trimmed = (caption || "").trim();
+  if (!trimmed) return false;
+  if (extractStandaloneBarcode(trimmed) !== null) return false;
+  const norm = normalizeStr2(trimmed);
+  return /\b(factura|nota|compra|kg|kilo|kilos|gr|gramos?|bolsa|bolsita|bs|bolivares?|agregar|cargar|subir|sumar|inventario|reponer|precio|venta|vendi|fiado|orden)\b/i.test(
+    norm
+  ) || /\$/.test(trimmed);
+}
+async function analyzeTelegramPhotoWithOpenAI(base64, mimeType, caption, catalog, exchangeRate) {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
     return {
+      photoType: "unknown",
       supplier: "Compra por foto",
       items: [],
       error: "OPENAI_API_KEY no est\xE1 configurado en el servidor."
     };
   }
   const catalogSummary = catalog.slice(0, 80).map(
-    (c) => `- ID: ${c.id} | Nombre: ${c.name} | Gramaje: ${c.portionGrams || "N/A"}g | Und/Kg: ${c.unitsPerKg || "N/A"} | Stock: ${Number(c.currentStock ?? c.stock ?? 0)}`
+    (c) => `- ID: ${c.id} | Nombre: ${c.name} | Barcode: ${c.barcode || "N/A"} | Gramaje: ${c.portionGrams || "N/A"}g | Und/Kg: ${c.unitsPerKg || "N/A"} | Stock: ${Number(c.currentStock ?? c.stock ?? 0)}`
   ).join("\n");
-  const systemPrompt = "Eres un lector experto de facturas y notas de compra de snacks a granel (man\xED, man\xED japon\xE9s, gomitas Indumak, chucher\xEDas) en Venezuela. Extrae \xFAnicamente JSON v\xE1lido sin texto adicional.";
+  const systemPrompt = "Eres un lector experto para bodegas y tiendas en Venezuela: puedes leer tanto c\xF3digos de barras / empaques individuales de productos como facturas y notas de compra. Devuelve \xFAnicamente JSON v\xE1lido sin texto adicional.";
   const userPrompt = `
-Analiza esta foto de factura, nota de entrega o ticket de compra para el inventario de una tienda de snacks (tasa BCV actual: ${exchangeRate} Bs/USD).
-${caption ? `Aclaraci\xF3n del usuario en la foto: "${caption}"` : ""}
+Analiza esta imagen enviada a una bodega (tasa BCV actual: ${exchangeRate} Bs/USD).
+${caption ? `Texto / aclaraci\xF3n del usuario en la foto: "${caption}"` : "El usuario NO envi\xF3 texto adicional."}
 
-Cat\xE1logo actual:
+Cat\xE1logo actual de esta bodega:
 ${catalogSummary || "(Cat\xE1logo vac\xEDo)"}
 
 Devuelve un JSON con esta estructura exacta:
 {
+  "photoType": "barcode_product" | "invoice",
+  "barcode": "d\xEDgitos o texto exacto del c\xF3digo de barras si se ve (o vac\xEDo)",
+  "barcodeFormat": "EAN_13" | "UPC_A" | "CODE_128" | "OTHER",
+  "barcodeConfidence": "high" | "medium" | "low",
+  "suggestedProductName": "nombre comercial del producto visible si es empaque/c\xF3digo",
+  "suggestedPriceUSD": 0,
   "supplier": "nombre del proveedor o 'Compra por foto'",
   "items": [
     {
@@ -219169,10 +219324,13 @@ Devuelve un JSON con esta estructura exacta:
   ]
 }
 Reglas:
-- Si la l\xEDnea indica peso en kilos (ej. "5 kg", "2.5k"), ponlo en weightKg y weightGrams: 0. Si indica gramos (ej. "500g"), ponlo en weightGrams.
-- Si la l\xEDnea es por unidades/bolsas/bultos sin peso por kilo, pon la cantidad en unitQty.
-- Si aparece el costo total de esa l\xEDnea en la factura, ponlo en lineTotalAmount y su currency ("USD" o "BS").
-- Si el caption indica un gramaje especial (ej. "bolsas de 80g"), col\xF3calo en customPortionGrams.
+1. Si la imagen muestra principalmente un c\xF3digo de barras, etiqueta de precio o empaque individual de un producto, usa "photoType": "barcode_product" y extrae los d\xEDgitos exactos en "barcode", "barcodeFormat", "barcodeConfidence" y "suggestedProductName".
+2. Si la imagen muestra una factura, nota de entrega, lista de compra o varios renglones con pesos/precios para cargar inventario, usa "photoType": "invoice" y llena "items":
+   - Peso en kilos -> weightKg (y weightGrams: 0). Peso en gramos -> weightGrams.
+   - Unidades/bolsas/bultos sin peso -> unitQty.
+   - Costo total de la l\xEDnea -> lineTotalAmount y currency ("USD" o "BS").
+   - Gramaje especial en caption -> customPortionGrams.
+3. No inventes d\xEDgitos del c\xF3digo de barras si no est\xE1n claramente visibles (marca barcodeConfidence: "low" si hay d\xEDgitos borrosos).
 `;
   const model = process.env.OPENAI_VISION_MODEL || "gpt-4o";
   const resp = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -219210,12 +219368,27 @@ Reglas:
   const data = await resp.json();
   const content = data?.choices?.[0]?.message?.content;
   if (!content) {
-    return { supplier: "Compra por foto", items: [] };
+    return { photoType: "unknown", supplier: "Compra por foto", items: [] };
   }
   const parsed = JSON.parse(content);
+  const rawBarcode = String(parsed.barcode || "").trim();
+  const parsedItems = Array.isArray(parsed.items) ? parsed.items.filter((i2) => i2 && String(i2.productName || "").trim()) : [];
+  let photoType = parsed.photoType === "barcode_product" || parsed.photoType === "invoice" ? parsed.photoType : rawBarcode ? "barcode_product" : parsedItems.length > 0 ? "invoice" : "unknown";
+  if (rawBarcode && parsedItems.length <= 1 && !hasClearInvoiceOrActionCaption(caption)) {
+    const firstItem = parsedItems[0];
+    if (!firstItem || !firstItem.weightKg && !firstItem.weightGrams) {
+      photoType = "barcode_product";
+    }
+  }
   return {
+    photoType,
     supplier: String(parsed.supplier || "Compra por foto").trim(),
-    items: Array.isArray(parsed.items) ? parsed.items.filter((i2) => i2 && String(i2.productName || "").trim()) : []
+    items: parsedItems,
+    ...rawBarcode ? { barcode: rawBarcode } : {},
+    ...parsed.barcodeFormat ? { barcodeFormat: parsed.barcodeFormat } : {},
+    ...parsed.barcodeConfidence ? { barcodeConfidence: parsed.barcodeConfidence } : {},
+    ...parsed.suggestedProductName ? { suggestedProductName: String(parsed.suggestedProductName).trim() } : {},
+    ...typeof parsed.suggestedPriceUSD === "number" && parsed.suggestedPriceUSD > 0 ? { suggestedPriceUSD: parsed.suggestedPriceUSD } : {}
   };
 }
 function formatPendingPhotoImportPreview(orgName, draft) {
@@ -219423,6 +219596,742 @@ ${appliedLines.join("\n")}
     status: 200,
     body: { ok: true, intent: "photo_invoice_confirmed", orgId, itemsCount: appliedLines.length }
   };
+}
+function formatChecksumNoticeHtml(validation) {
+  if (!validation.needsManualReview) return "";
+  const detail = validation.reason ? ` (${escapeHtml(validation.reason)})` : "";
+  return `
+\u26A0\uFE0F <b>Revisi\xF3n manual sugerida</b>${detail}. Verifica los d\xEDgitos antes de guardar.`;
+}
+function buildBarcodeProductFoundReply(params) {
+  const { orgName, product, validation, exchangeRate, includeButtons = true } = params;
+  const retailUSD = Number(product.priceUSD ?? product.price ?? 0);
+  const pricingType = product.pricingType || "usd_anchored";
+  const fixedBs = Number(product.fixedPriceBs || 0);
+  const retailBs = pricingType === "fixed_bs" && fixedBs > 0 ? fixedBs : Number((retailUSD * exchangeRate).toFixed(2));
+  const retailBsStr = retailBs.toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const wholesaleUSD = typeof product.wholesalePrice === "number" && product.wholesalePrice > 0 ? Number(product.wholesalePrice) : null;
+  const wholesaleBsStr = wholesaleUSD ? Number((wholesaleUSD * exchangeRate).toFixed(2)).toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }) : "";
+  const stockVal = Number(product.currentStock ?? product.stock ?? 0);
+  const unit = String(product.unit || "und.");
+  const displayCode = validation.code || String(product.barcode || product.code || "");
+  const html = `\u{1F3F7}\uFE0F <b>${escapeHtml(String(product.name))}</b> \u2014 ${escapeHtml(orgName)}
+` + (displayCode ? `\u{1F522} C\xF3digo (${escapeHtml(validation.format)}): <code>${escapeHtml(displayCode)}</code>
+` : "") + `\u{1F4B2} Precio detal: <b>$${retailUSD.toFixed(2)}</b> (Bs. ${retailBsStr})
+` + (wholesaleUSD ? `\u{1F4E6} Precio mayor: <b>$${wholesaleUSD.toFixed(2)}</b> (Bs. ${wholesaleBsStr})
+` : "") + `\u{1F4CA} Stock actual: <b>${stockVal} ${escapeHtml(unit)}</b>` + formatChecksumNoticeHtml(validation);
+  if (!includeButtons) {
+    return { html };
+  }
+  return {
+    html,
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          { text: "\u{1F4B2} Solo ver precio", callback_data: "bc_price" },
+          { text: "\u2795 Sumar stock", callback_data: "bc_stock" }
+        ],
+        [{ text: "\u{1F9FE} Cargar a orden / cliente", callback_data: "bc_order" }]
+      ]
+    }
+  };
+}
+function buildBarcodeProductNotFoundReply(params) {
+  const { orgName, validation, suggestedProductName } = params;
+  const html = `\u{1F50D} <b>C\xF3digo no registrado en ${escapeHtml(orgName)}</b>
+` + (validation.code ? `\u{1F522} C\xF3digo detectado (${escapeHtml(validation.format)}): <code>${escapeHtml(validation.code)}</code>
+` : "\u{1F522} <i>No se pudieron leer d\xEDgitos claros del c\xF3digo</i>\n") + (suggestedProductName ? `\u{1F4A1} Producto sugerido: <b>${escapeHtml(suggestedProductName)}</b>
+` : "") + formatChecksumNoticeHtml(validation) + `
+\xBFDeseas dar de alta este producto en tu cat\xE1logo?`;
+  return {
+    html,
+    replyMarkup: {
+      inline_keyboard: [[{ text: "\u{1F195} Crear producto", callback_data: "bc_create" }]]
+    }
+  };
+}
+function accumulateProductIntoOpenOrder(params) {
+  const { order, product, quantity, exchangeRate, forcePriceUSD } = params;
+  const qty = Math.max(0.01, Number(quantity || 1));
+  const rate = Number(order.exchangeRate) > 0 ? Number(order.exchangeRate) : exchangeRate;
+  let pricingType = product.pricingType === "fixed_bs" ? "fixed_bs" : "usd_anchored";
+  let fixedPriceBs = Number(product.fixedPriceBs || 0);
+  let unitPriceUSD = 0;
+  if (typeof forcePriceUSD === "number" && forcePriceUSD > 0) {
+    pricingType = "usd_anchored";
+    fixedPriceBs = 0;
+    unitPriceUSD = Number(forcePriceUSD.toFixed(2));
+  } else if (order.isWholesale && typeof product.wholesalePrice === "number" && product.wholesalePrice > 0) {
+    pricingType = "usd_anchored";
+    fixedPriceBs = 0;
+    unitPriceUSD = Number(product.wholesalePrice);
+  } else {
+    unitPriceUSD = Number(product.priceUSD ?? product.price ?? 0);
+  }
+  const nextItems = order.items.map((it) => ({ ...it }));
+  const existingIdx = nextItems.findIndex((it) => it.productId === product.id);
+  if (existingIdx >= 0) {
+    const updatedQty = Number((nextItems[existingIdx].quantity + qty).toFixed(2));
+    const subBs = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((fixedPriceBs * updatedQty).toFixed(2)) : Number((unitPriceUSD * updatedQty * rate).toFixed(2));
+    const subUSD = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((subBs / rate).toFixed(2)) : Number((unitPriceUSD * updatedQty).toFixed(2));
+    nextItems[existingIdx] = {
+      ...nextItems[existingIdx],
+      quantity: updatedQty,
+      priceUSD: unitPriceUSD,
+      subtotalUSD: subUSD,
+      subtotalBs: subBs,
+      pricingType,
+      ...fixedPriceBs > 0 ? { fixedPriceBs } : {}
+    };
+  } else {
+    const subBs = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((fixedPriceBs * qty).toFixed(2)) : Number((unitPriceUSD * qty * rate).toFixed(2));
+    const subUSD = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((subBs / rate).toFixed(2)) : Number((unitPriceUSD * qty).toFixed(2));
+    nextItems.push({
+      productId: product.id,
+      productName: String(product.name || "Producto"),
+      productCode: String(product.code || ""),
+      ...product.barcode ? { barcode: String(product.barcode) } : {},
+      quantity: qty,
+      unit: String(product.unit || "und."),
+      priceUSD: unitPriceUSD,
+      subtotalUSD: subUSD,
+      subtotalBs: subBs,
+      pricingType,
+      ...fixedPriceBs > 0 ? { fixedPriceBs } : {}
+    });
+  }
+  return {
+    ...order,
+    items: nextItems,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function formatOpenOrderSummaryReply(orgName, order, lastAddedLabel, extraNoticeHtml = "") {
+  const totalUSD = Number(order.items.reduce((acc, it) => acc + Number(it.subtotalUSD || 0), 0).toFixed(2));
+  const totalBs = Number(order.items.reduce((acc, it) => acc + Number(it.subtotalBs || 0), 0).toFixed(2));
+  const totalBsStr = totalBs.toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const itemLines = order.items.length > 0 ? order.items.map(
+    (it, i2) => `${i2 + 1}. ${it.quantity} ${escapeHtml(it.unit)} <b>${escapeHtml(it.productName)}</b> \u2014 $${it.subtotalUSD.toFixed(2)}`
+  ).join("\n") : "\u2022 <i>Sin productos agregados todav\xEDa</i>";
+  const modeTag = order.isFiado ? "Fiado" : "Contado";
+  const html = `\u{1F9FE} <b>Orden abierta (${modeTag}) \u2014 ${escapeHtml(orgName)}</b>
+\u{1F464} Cliente: <b>${escapeHtml(order.customerName)}</b>` + (order.isWholesale ? " \u{1F3F7}\uFE0F <i>Mayorista</i>" : "") + `
+` + (lastAddedLabel ? `\u2705 Agregado: <b>${escapeHtml(lastAddedLabel)}</b>
+` : "") + extraNoticeHtml + `
+\u{1F4CB} <b>Acumulado actual:</b>
+${itemLines}
+
+\u{1F4B0} Subtotal: <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsStr})
+
+<b>\xBFEso es todo?</b>`;
+  return {
+    html,
+    replyMarkup: {
+      inline_keyboard: [
+        [{ text: "\u2705 Cerrar y crear ticket", callback_data: "ord_close" }],
+        [
+          { text: "\u2795 Seguir agregando", callback_data: "ord_continue" },
+          { text: "\u274C Cancelar orden", callback_data: "ord_cancel" }
+        ]
+      ]
+    }
+  };
+}
+function parseQuickCreateProductReply(rawText, exchangeRate) {
+  const trimmed = (rawText || "").trim();
+  if (!trimmed || trimmed.length < 2) return null;
+  let priceUSD = 0;
+  let working = trimmed;
+  const usdMatch = working.match(/\$\s*(\d+(?:[.,]\d+)?)/) || working.match(/(\d+(?:[.,]\d+)?)\s*(?:\$|usd|dolares?|dolar)\b/i);
+  if (usdMatch?.[1]) {
+    priceUSD = parseLocalizedNumber(usdMatch[1]);
+    working = working.replace(usdMatch[0], " ");
+  } else {
+    const bsMatch = working.match(/(\d+(?:[.,]\d+)?)\s*(?:bs\.?|bolivares?)\b/i);
+    if (bsMatch?.[1] && exchangeRate > 0) {
+      priceUSD = Number((parseLocalizedNumber(bsMatch[1]) / exchangeRate).toFixed(2));
+      working = working.replace(bsMatch[0], " ");
+    }
+  }
+  let stock = 1;
+  const stockMatch = working.match(
+    /(?:,\s*|\s+)(\d+(?:[.,]\d+)?)\s*(?:uds?|unidades?|und\.?|bolsitas?|bolsas?|paq\.?|stock)\b/i
+  );
+  if (stockMatch?.[1]) {
+    stock = Math.max(0, Math.round(parseLocalizedNumber(stockMatch[1])));
+    working = working.replace(stockMatch[0], " ");
+  } else {
+    const trailingNum = working.match(/[,\s]+(\d+)\s*$/);
+    if (trailingNum?.[1] && priceUSD > 0) {
+      stock = Math.max(0, Number(trailingNum[1]));
+      working = working.slice(0, trailingNum.index).trim();
+    }
+  }
+  const name = working.replace(/^[,;:\-\s]+|[,;:\-\s]+$/g, "").replace(/\s+/g, " ").trim();
+  if (!name) return null;
+  return {
+    name,
+    priceUSD: Number(priceUSD.toFixed(2)),
+    stock
+  };
+}
+async function commitOpenOrderToSingleTicket(params) {
+  const {
+    adminDb,
+    chatId,
+    chatIdStr,
+    orgId,
+    orgName,
+    order,
+    products,
+    customers,
+    sales,
+    settings,
+    senderLabel,
+    botToken
+  } = params;
+  const orderDocRef = adminDb.collection("telegram_open_orders").doc(`${orgId}_${chatIdStr}`);
+  if (!order.items || order.items.length === 0) {
+    await sendTelegramMessage(
+      chatId,
+      `\u2139\uFE0F La orden de <b>${escapeHtml(order.customerName)}</b> a\xFAn no tiene productos.
+Env\xEDa una foto de c\xF3digo de barras o escribe un producto para agregarlo.`,
+      void 0,
+      botToken
+    );
+    return { status: 200, body: { ok: false, intent: "open_order_empty", orgId } };
+  }
+  const exchangeRate = Number(settings?.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : order.exchangeRate || 877.9;
+  const batch = adminDb.batch();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  let totalUSD = 0;
+  let totalBs = 0;
+  const finalItems = [];
+  for (const item of order.items) {
+    const matched = products.find((p) => p.id === item.productId);
+    const qty = Math.max(0.01, Number(item.quantity || 1));
+    const unitPriceUSD = Number(item.priceUSD || 0);
+    const pricingType = item.pricingType || matched?.pricingType || "usd_anchored";
+    const fixedPriceBs = Number(item.fixedPriceBs ?? matched?.fixedPriceBs ?? 0);
+    const subBs = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((fixedPriceBs * qty).toFixed(2)) : Number((unitPriceUSD * qty * exchangeRate).toFixed(2));
+    const subUSD = pricingType === "fixed_bs" && fixedPriceBs > 0 ? Number((subBs / exchangeRate).toFixed(2)) : Number((unitPriceUSD * qty).toFixed(2));
+    totalUSD += subUSD;
+    totalBs += subBs;
+    finalItems.push({
+      ...item,
+      quantity: qty,
+      subtotalUSD: subUSD,
+      subtotalBs: subBs
+    });
+    if (matched) {
+      const prevStock = Number(matched.currentStock ?? matched.stock ?? 0);
+      const nextStock = Math.max(0, Number((prevStock - qty).toFixed(2)));
+      batch.update(adminDb.collection("products").doc(matched.id), {
+        currentStock: nextStock,
+        stock: nextStock,
+        updatedAt: nowIso
+      });
+    }
+  }
+  totalUSD = Number(totalUSD.toFixed(2));
+  totalBs = Number(totalBs.toFixed(2));
+  let maxTicket = 0;
+  sales.forEach((s2) => {
+    const t2 = Number(s2?.ticketNumber || 0);
+    if (t2 > maxTicket) maxTicket = t2;
+  });
+  const nextTicketNumber = maxTicket + 1;
+  const saleId = `sale-${Date.now()}`;
+  const timeStr = (/* @__PURE__ */ new Date()).toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit" });
+  const matchedCustomer = (order.customerId ? customers.find((c) => c.id === order.customerId) : void 0) || (order.customerName !== "Consumidor Final" ? customers.find(
+    (c) => normalizeCustomerName(String(c.name || "")) === normalizeCustomerName(order.customerName)
+  ) : void 0);
+  let customerId = matchedCustomer?.id || order.customerId;
+  const customerName = matchedCustomer?.name || order.customerName || "Consumidor Final";
+  let newDebtUSD = 0;
+  if (order.isFiado) {
+    if (!matchedCustomer) {
+      customerId = `cust-${Date.now()}`;
+      newDebtUSD = totalUSD;
+      batch.set(adminDb.collection("customers").doc(customerId), {
+        id: customerId,
+        organization_id: orgId,
+        name: customerName,
+        phone: "",
+        address: "Registrado v\xEDa Telegram",
+        creditLimitUSD: 100,
+        currentDebtUSD: newDebtUSD,
+        lastPurchaseDate: "Hoy",
+        status: "al_dia",
+        priceTier: order.isWholesale ? "wholesale" : "retail",
+        updatedAt: nowIso
+      });
+    } else {
+      customerId = matchedCustomer.id;
+      const prevDebt = Number(matchedCustomer.currentDebtUSD || 0);
+      newDebtUSD = Number((prevDebt + totalUSD).toFixed(2));
+      batch.update(adminDb.collection("customers").doc(customerId), {
+        currentDebtUSD: newDebtUSD,
+        lastPurchaseDate: "Hoy",
+        updatedAt: nowIso
+      });
+    }
+    const ledgerId = `ledger-${Date.now()}`;
+    batch.set(adminDb.collection("ledger_entries").doc(ledgerId), {
+      id: ledgerId,
+      organization_id: orgId,
+      customerId,
+      customerName,
+      date: "Hoy",
+      time: timeStr,
+      type: "fiado",
+      amountUSD: totalUSD,
+      amountBs: totalBs,
+      exchangeRate,
+      paymentMethod: "fiado",
+      details: finalItems.map((i2) => `${i2.quantity}x ${i2.productName}`).join(", "),
+      ticketNumber: nextTicketNumber,
+      previousDebtUSD: Number((newDebtUSD - totalUSD).toFixed(2)),
+      newDebtUSD
+    });
+  }
+  const orderType = order.isWholesale || matchedCustomer?.priceTier === "wholesale" ? "wholesale" : "retail";
+  const savedSaleObj = {
+    id: saleId,
+    organization_id: orgId,
+    ticketNumber: nextTicketNumber,
+    date: "Hoy",
+    time: timeStr,
+    customerName,
+    ...customerId ? { customerId } : {},
+    items: finalItems,
+    totalUSD,
+    totalBs,
+    exchangeRate,
+    paymentMethod: order.isFiado ? "fiado" : "efectivo_usd",
+    status: order.isFiado ? "fiado" : "saldada",
+    orderType,
+    notes: `Orden cerrada v\xEDa Telegram (${senderLabel})`,
+    cashier: `Telegram: ${senderLabel}`,
+    createdAt: nowIso,
+    source: "telegram_open_order",
+    telegramChatId: chatIdStr
+  };
+  batch.set(adminDb.collection("sales").doc(saleId), savedSaleObj);
+  batch.delete(orderDocRef);
+  await batch.commit();
+  const itemsLines = finalItems.map(
+    (i2) => `\u2022 ${i2.quantity} ${escapeHtml(i2.unit)} <b>${escapeHtml(i2.productName)}</b> ($${i2.subtotalUSD.toFixed(2)})`
+  ).join("\n");
+  const totalBsStr = totalBs.toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  let receipt = `\u2705 <b>${order.isFiado ? "Orden cerrada como Fiado" : "Ticket generado"} en ${escapeHtml(orgName)}</b>
+` + (orderType === "wholesale" ? `\u{1F3F7}\uFE0F <b>Pedido al Mayor / Revendedor</b>
+` : "") + `${itemsLines}
+\u{1F4B0} Total: <b>$${totalUSD.toFixed(2)}</b> (Bs. ${totalBsStr})`;
+  if (order.isFiado) {
+    receipt += `
+\u{1F464} Cliente: <b>${escapeHtml(customerName)}</b> (Saldo: $${newDebtUSD.toFixed(2)})`;
+  } else if (customerName !== "Consumidor Final") {
+    receipt += `
+\u{1F464} Cliente: <b>${escapeHtml(customerName)}</b>`;
+  }
+  receipt += `
+\u{1F9FE} Ticket #${nextTicketNumber} \u2022 Por: ${escapeHtml(senderLabel)}`;
+  await sendTelegramMessage(chatId, receipt, void 0, botToken);
+  if (orderType === "wholesale") {
+    const forwardableNote = formatForwardableOrderNote({
+      orgId,
+      orgName,
+      sale: savedSaleObj,
+      settings,
+      exchangeRate
+    });
+    await sendTelegramMessage(chatId, forwardableNote, void 0, botToken);
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      intent: "open_order_closed",
+      orgId,
+      saleId,
+      ticketNumber: nextTicketNumber,
+      itemsCount: finalItems.length,
+      totalUSD,
+      totalBs
+    }
+  };
+}
+async function handleBarcodeScanOutcome(params) {
+  const {
+    adminDb,
+    chatId,
+    chatIdStr,
+    orgId,
+    orgName,
+    validation,
+    products,
+    exchangeRate,
+    openOrder,
+    captionQty = 1,
+    suggestedProductName,
+    suggestedPriceUSD,
+    senderLabel,
+    botToken
+  } = params;
+  const matched = validation.code ? findProductByBarcode(products, validation.code) : void 0;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  if (openOrder && openOrder.orgId === orgId && openOrder.status === "open" && matched) {
+    const qtyToAdd = captionQty > 0 ? captionQty : 1;
+    const updatedOrder = accumulateProductIntoOpenOrder({
+      order: openOrder,
+      product: matched,
+      quantity: qtyToAdd,
+      exchangeRate
+    });
+    await adminDb.collection("telegram_open_orders").doc(`${orgId}_${chatIdStr}`).set(updatedOrder);
+    const addedLabel = `${qtyToAdd} ${matched.unit || "und."} ${matched.name}`;
+    const checksumNotice = formatChecksumNoticeHtml(validation);
+    const { html: html2, replyMarkup: replyMarkup2 } = formatOpenOrderSummaryReply(
+      orgName,
+      updatedOrder,
+      addedLabel,
+      checksumNotice ? `${checksumNotice}
+` : ""
+    );
+    await sendTelegramMessage(chatId, html2, replyMarkup2, botToken);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        intent: "open_order_item_added",
+        orgId,
+        orderId: updatedOrder.id,
+        productId: matched.id,
+        barcode: validation.code,
+        itemsCount: updatedOrder.items.length
+      }
+    };
+  }
+  const scanContext = {
+    orgId,
+    chatId: chatIdStr,
+    barcode: validation.code,
+    barcodeFormat: validation.format,
+    checksumValid: validation.checksumValid,
+    confidence: validation.confidence,
+    needsManualReview: validation.needsManualReview,
+    ...validation.reason ? { reason: validation.reason } : {},
+    ...matched ? { matchedProductId: matched.id, matchedProductName: matched.name } : {},
+    ...suggestedProductName ? { suggestedProductName } : {},
+    ...suggestedPriceUSD && suggestedPriceUSD > 0 ? { suggestedPriceUSD } : {},
+    pendingAction: null,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  await adminDb.collection("telegram_barcode_scans").doc(`${orgId}_${chatIdStr}`).set(scanContext);
+  if (matched) {
+    const { html: html2, replyMarkup: replyMarkup2 } = buildBarcodeProductFoundReply({
+      orgName,
+      product: matched,
+      validation,
+      exchangeRate,
+      includeButtons: true
+    });
+    await sendTelegramMessage(chatId, html2, replyMarkup2, botToken);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        intent: "barcode_menu_found",
+        orgId,
+        productId: matched.id,
+        barcode: validation.code,
+        needsManualReview: validation.needsManualReview
+      }
+    };
+  }
+  const { html, replyMarkup } = buildBarcodeProductNotFoundReply({
+    orgName,
+    validation,
+    suggestedProductName
+  });
+  await sendTelegramMessage(chatId, html, replyMarkup, botToken);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      intent: "barcode_menu_not_found",
+      orgId,
+      barcode: validation.code,
+      needsManualReview: validation.needsManualReview,
+      senderLabel
+    }
+  };
+}
+async function handleBarcodeCallbackAction(params) {
+  const { adminDb, chatId, chatIdStr, orgId, orgName, callbackData, senderLabel, botToken } = params;
+  const scanRef = adminDb.collection("telegram_barcode_scans").doc(`${orgId}_${chatIdStr}`);
+  const scanSnap = await scanRef.get();
+  if (!scanSnap.exists || scanSnap.data()?.orgId !== orgId) {
+    await sendTelegramMessage(
+      chatId,
+      "\u2139\uFE0F No hay un c\xF3digo escaneado reciente. Env\xEDa nuevamente la foto del c\xF3digo de barras.",
+      void 0,
+      botToken
+    );
+    return { status: 200, body: { ok: false, intent: "barcode_callback", reason: "no_scan_context" } };
+  }
+  const scan = scanSnap.data();
+  const [productsSnap, settingsSnap, customersSnap] = await Promise.all([
+    adminDb.collection("products").where("organization_id", "==", orgId).get(),
+    adminDb.collection("settings").doc(orgId).get(),
+    adminDb.collection("customers").where("organization_id", "==", orgId).get()
+  ]);
+  const products = productsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const customers = customersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const settings = settingsSnap.exists ? settingsSnap.data() : {};
+  const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const matchedProd = (scan.matchedProductId ? products.find((p) => p.id === scan.matchedProductId) : void 0) || (scan.barcode ? findProductByBarcode(products, scan.barcode) : void 0);
+  const validation = {
+    code: scan.barcode,
+    format: scan.barcodeFormat || "OTHER",
+    checksumValid: scan.checksumValid ?? null,
+    confidence: scan.confidence || "high",
+    needsManualReview: Boolean(scan.needsManualReview),
+    ...scan.reason ? { reason: scan.reason } : {}
+  };
+  if (callbackData === "bc_price") {
+    if (!matchedProd) {
+      await sendTelegramMessage(chatId, "\u274C Ese producto ya no est\xE1 en el cat\xE1logo.", void 0, botToken);
+      return { status: 200, body: { ok: false, intent: "bc_price", reason: "not_found" } };
+    }
+    await scanRef.set({ pendingAction: null, updatedAt: nowIso }, { merge: true });
+    const { html } = buildBarcodeProductFoundReply({
+      orgName,
+      product: matchedProd,
+      validation,
+      exchangeRate,
+      includeButtons: false
+    });
+    await sendTelegramMessage(chatId, html, void 0, botToken);
+    return { status: 200, body: { ok: true, intent: "bc_price", orgId, productId: matchedProd.id } };
+  }
+  if (callbackData === "bc_stock") {
+    if (!matchedProd) {
+      await sendTelegramMessage(chatId, "\u274C Ese producto a\xFAn no existe en el cat\xE1logo.", void 0, botToken);
+      return { status: 200, body: { ok: false, intent: "bc_stock", reason: "not_found" } };
+    }
+    await scanRef.set({ pendingAction: "awaiting_stock_qty", updatedAt: nowIso }, { merge: true });
+    const curr = Number(matchedProd.currentStock ?? matchedProd.stock ?? 0);
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F4E6} <b>Sumar stock \u2014 ${escapeHtml(matchedProd.name)}</b>
+Stock actual: <b>${curr} ${escapeHtml(matchedProd.unit || "und.")}</b>
+
+Escribe cu\xE1ntas unidades deseas sumar (ej. <code>12</code>) o elige una opci\xF3n r\xE1pida:`,
+      {
+        inline_keyboard: [
+          [
+            { text: "+1", callback_data: "bc_qty:1" },
+            { text: "+6", callback_data: "bc_qty:6" },
+            { text: "+12", callback_data: "bc_qty:12" },
+            { text: "+24", callback_data: "bc_qty:24" }
+          ]
+        ]
+      },
+      botToken
+    );
+    return { status: 200, body: { ok: true, intent: "bc_stock_prompt", orgId, productId: matchedProd.id } };
+  }
+  if (callbackData.startsWith("bc_qty:")) {
+    const qtyVal = Number(callbackData.split(":")[1] || 0);
+    if (!matchedProd || !Number.isFinite(qtyVal) || qtyVal <= 0) {
+      await sendTelegramMessage(chatId, "\u26A0\uFE0F Cantidad inv\xE1lida o producto no encontrado.", void 0, botToken);
+      return { status: 200, body: { ok: false, intent: "bc_qty", reason: "invalid" } };
+    }
+    const prevStock = Number(matchedProd.currentStock ?? matchedProd.stock ?? 0);
+    const nextStock = Number((prevStock + qtyVal).toFixed(2));
+    await adminDb.collection("products").doc(matchedProd.id).update({
+      currentStock: nextStock,
+      stock: nextStock,
+      updatedAt: nowIso
+    });
+    await scanRef.set({ pendingAction: null, updatedAt: nowIso }, { merge: true });
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F4E6} <b>Stock actualizado en ${escapeHtml(orgName)}</b>
+\u2022 <b>${escapeHtml(matchedProd.name)}</b>: +${qtyVal} ${escapeHtml(matchedProd.unit || "und.")}
+\u2022 Stock: ${prevStock} \u2192 <b>${nextStock}</b>
+\u{1F464} Por: ${escapeHtml(senderLabel)}`,
+      void 0,
+      botToken
+    );
+    return { status: 200, body: { ok: true, intent: "bc_stock_added", orgId, productId: matchedProd.id, qtyAdded: qtyVal } };
+  }
+  if (callbackData === "bc_order") {
+    if (!matchedProd) {
+      await sendTelegramMessage(chatId, "\u274C Ese producto a\xFAn no existe en el cat\xE1logo.", void 0, botToken);
+      return { status: 200, body: { ok: false, intent: "bc_order", reason: "not_found" } };
+    }
+    await scanRef.set({ pendingAction: "awaiting_order_customer", updatedAt: nowIso }, { merge: true });
+    const keyboardRows = [
+      [{ text: "\u{1F4B5} Consumidor Final (Contado)", callback_data: "ord_open_walkin" }]
+    ];
+    for (const c of customers.slice(0, 6)) {
+      const cb = `ord_open_cust:${c.id}`;
+      if (Buffer.byteLength(cb, "utf8") <= 64) {
+        keyboardRows.push([
+          {
+            text: `\u{1F464} ${String(c.name)}${c.priceTier === "wholesale" ? " (Mayor)" : ""}`,
+            callback_data: cb
+          }
+        ]);
+      }
+    }
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F9FE} <b>Cargar ${escapeHtml(matchedProd.name)} a orden / cliente</b>
+
+Selecciona un cliente o escribe el nombre (ej. <i>Pedro</i>):`,
+      { inline_keyboard: keyboardRows },
+      botToken
+    );
+    return { status: 200, body: { ok: true, intent: "bc_order_prompt", orgId, productId: matchedProd.id } };
+  }
+  if (callbackData === "bc_create") {
+    await scanRef.set({ pendingAction: "awaiting_create_details", updatedAt: nowIso }, { merge: true });
+    const suggestedHint = scan.suggestedProductName || "Harina PAN 1kg";
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F195} <b>Crear producto con c\xF3digo <code>${escapeHtml(scan.barcode || "N/A")}</code></b>
+` + formatChecksumNoticeHtml(validation) + `
+Escribe el nombre, precio en $ (o Bs) y stock inicial:
+\u2022 Ejemplo: <i>${escapeHtml(suggestedHint)}, $1.35, 20 uds</i>`,
+      void 0,
+      botToken
+    );
+    return { status: 200, body: { ok: true, intent: "bc_create_prompt", orgId, barcode: scan.barcode } };
+  }
+  return { status: 200, body: { ok: false, intent: "barcode_unknown_callback" } };
+}
+async function handleOpenOrderCallbackAction(params) {
+  const { adminDb, chatId, chatIdStr, orgId, orgName, callbackData, senderLabel, botToken } = params;
+  const orderRef = adminDb.collection("telegram_open_orders").doc(`${orgId}_${chatIdStr}`);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  if (callbackData === "ord_open_walkin" || callbackData.startsWith("ord_open_cust:")) {
+    const [scanSnap, productsSnap, settingsSnap, customersSnap] = await Promise.all([
+      adminDb.collection("telegram_barcode_scans").doc(`${orgId}_${chatIdStr}`).get(),
+      adminDb.collection("products").where("organization_id", "==", orgId).get(),
+      adminDb.collection("settings").doc(orgId).get(),
+      adminDb.collection("customers").where("organization_id", "==", orgId).get()
+    ]);
+    const products = productsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const customers = customersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const settings = settingsSnap.exists ? settingsSnap.data() : {};
+    const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
+    const targetCustId = callbackData.startsWith("ord_open_cust:") ? callbackData.split(":")[1] : "";
+    const cust = targetCustId ? customers.find((c) => c.id === targetCustId) : void 0;
+    let order2 = {
+      id: `${orgId}_${chatIdStr}`,
+      orgId,
+      chatId: chatIdStr,
+      ...cust ? { customerId: cust.id } : {},
+      customerName: cust ? String(cust.name) : "Consumidor Final",
+      isFiado: Boolean(cust),
+      isWholesale: cust?.priceTier === "wholesale",
+      status: "open",
+      items: [],
+      exchangeRate,
+      senderLabel,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    let addedLabel;
+    if (scanSnap.exists && scanSnap.data()?.orgId === orgId) {
+      const scan = scanSnap.data();
+      const prod = (scan.matchedProductId ? products.find((p) => p.id === scan.matchedProductId) : void 0) || (scan.barcode ? findProductByBarcode(products, scan.barcode) : void 0);
+      if (prod) {
+        order2 = accumulateProductIntoOpenOrder({
+          order: order2,
+          product: prod,
+          quantity: 1,
+          exchangeRate
+        });
+        addedLabel = `1 ${prod.unit || "und."} ${prod.name}`;
+      }
+      await scanSnap.ref.set({ pendingAction: null, updatedAt: nowIso }, { merge: true });
+    }
+    await orderRef.set(order2);
+    const { html, replyMarkup } = formatOpenOrderSummaryReply(orgName, order2, addedLabel);
+    await sendTelegramMessage(chatId, html, replyMarkup, botToken);
+    return {
+      status: 200,
+      body: { ok: true, intent: "open_order_started", orgId, customerName: order2.customerName, itemsCount: order2.items.length }
+    };
+  }
+  const orderSnap = await orderRef.get();
+  if (!orderSnap.exists || orderSnap.data()?.orgId !== orgId) {
+    await sendTelegramMessage(chatId, "\u2139\uFE0F No hay ninguna orden abierta en este momento.", void 0, botToken);
+    return { status: 200, body: { ok: true, intent: "open_order_none", orgId } };
+  }
+  const order = orderSnap.data();
+  if (callbackData === "ord_cancel") {
+    await orderRef.delete();
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F5D1}\uFE0F Orden de <b>${escapeHtml(order.customerName)}</b> cancelada en <b>${escapeHtml(orgName)}</b>. No se cre\xF3 ning\xFAn ticket ni se modific\xF3 el inventario.`,
+      void 0,
+      botToken
+    );
+    return { status: 200, body: { ok: true, intent: "open_order_cancelled", orgId } };
+  }
+  if (callbackData === "ord_continue") {
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F44D} La orden de <b>${escapeHtml(order.customerName)}</b> sigue abierta (${order.items.length} \xEDtem(s)).
+Env\xEDa otra foto de c\xF3digo de barras o escribe el siguiente producto.`,
+      void 0,
+      botToken
+    );
+    return { status: 200, body: { ok: true, intent: "open_order_continue", orgId } };
+  }
+  if (callbackData === "ord_close") {
+    const [productsSnap, customersSnap, salesSnap, settingsSnap] = await Promise.all([
+      adminDb.collection("products").where("organization_id", "==", orgId).get(),
+      adminDb.collection("customers").where("organization_id", "==", orgId).get(),
+      adminDb.collection("sales").where("organization_id", "==", orgId).get(),
+      adminDb.collection("settings").doc(orgId).get()
+    ]);
+    return await commitOpenOrderToSingleTicket({
+      adminDb,
+      chatId,
+      chatIdStr,
+      orgId,
+      orgName,
+      order,
+      products: productsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      customers: customersSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      sales: salesSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      settings: settingsSnap.exists ? settingsSnap.data() : {},
+      senderLabel,
+      botToken
+    });
+  }
+  return { status: 200, body: { ok: false, intent: "open_order_unknown_callback" } };
 }
 async function registerDebtPayment(params) {
   const {
@@ -220058,6 +220967,8 @@ async function handleTelegramWebhook(update, secretTokenHeader, routing) {
     );
     const pendingImportDocId = `${orgId}_${chatIdStr}`;
     const pendingPmAssignDocId = `${orgId}_${chatIdStr}`;
+    const barcodeScanDocId = `${orgId}_${chatIdStr}`;
+    const openOrderDocId = `${orgId}_${chatIdStr}`;
     if (callbackData === "inv_confirm" || callbackData === "inv_cancel") {
       const draftRef = adminDb.collection("telegram_pending_imports").doc(pendingImportDocId);
       const draftSnap = await draftRef.get();
@@ -220080,6 +220991,30 @@ async function handleTelegramWebhook(update, secretTokenHeader, routing) {
         orgName,
         draft: draftSnap.data(),
         products: products2,
+        senderLabel,
+        botToken: activeBotToken
+      });
+    }
+    if (callbackData && callbackData.startsWith("bc_")) {
+      return await handleBarcodeCallbackAction({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        callbackData,
+        senderLabel,
+        botToken: activeBotToken
+      });
+    }
+    if (callbackData && callbackData.startsWith("ord_")) {
+      return await handleOpenOrderCallbackAction({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        callbackData,
         senderLabel,
         botToken: activeBotToken
       });
@@ -220127,10 +221062,11 @@ async function handleTelegramWebhook(update, secretTokenHeader, routing) {
       }
     }
     if (highestPhotoFileId) {
-      const [fileData, productsSnap2, settingsSnap2] = await Promise.all([
+      const [fileData, productsSnap2, settingsSnap2, openOrderSnap2] = await Promise.all([
         downloadTelegramFileAsBase64(highestPhotoFileId, activeBotToken),
         adminDb.collection("products").where("organization_id", "==", orgId).get(),
-        adminDb.collection("settings").doc(orgId).get()
+        adminDb.collection("settings").doc(orgId).get(),
+        adminDb.collection("telegram_open_orders").doc(openOrderDocId).get()
       ]);
       if (!fileData) {
         await sendTelegramMessage(
@@ -220144,7 +221080,8 @@ async function handleTelegramWebhook(update, secretTokenHeader, routing) {
       const products2 = productsSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
       const settings2 = settingsSnap2.exists ? settingsSnap2.data() : {};
       const exchangeRate2 = Number(settings2.bcvExchangeRate) > 0 ? Number(settings2.bcvExchangeRate) : 877.9;
-      const visionResult = await parseInvoicePhotoWithOpenAI(
+      const activeOpenOrder2 = openOrderSnap2.exists && openOrderSnap2.data()?.orgId === orgId && openOrderSnap2.data()?.status === "open" ? openOrderSnap2.data() : null;
+      const visionResult = await analyzeTelegramPhotoWithOpenAI(
         fileData.base64,
         fileData.mimeType,
         photoCaption,
@@ -220160,12 +221097,40 @@ async function handleTelegramWebhook(update, secretTokenHeader, routing) {
         );
         return { status: 200, body: { ok: false, intent: "photo_invoice", error: visionResult.error } };
       }
+      const isBarcodeFlow = visionResult.photoType === "barcode_product" || Boolean(visionResult.barcode && (!hasClearInvoiceOrActionCaption(photoCaption) || activeOpenOrder2));
+      if (isBarcodeFlow) {
+        const captionBarcode = extractStandaloneBarcode(photoCaption) || "";
+        const rawCode = String(visionResult.barcode || captionBarcode || "").trim();
+        const validation = detectAndValidateBarcode(
+          rawCode,
+          visionResult.barcodeFormat,
+          visionResult.barcodeConfidence
+        );
+        const qtyMatch = photoCaption.match(/^x?\s*(\d+(?:[.,]\d+)?)\s*(?:uds?|unidades?|und\.?)?$/i);
+        const captionQty = qtyMatch?.[1] ? Math.max(1, parseLocalizedNumber(qtyMatch[1])) : 1;
+        return await handleBarcodeScanOutcome({
+          adminDb,
+          chatId,
+          chatIdStr,
+          orgId,
+          orgName,
+          validation,
+          products: products2,
+          exchangeRate: exchangeRate2,
+          openOrder: activeOpenOrder2,
+          captionQty,
+          suggestedProductName: visionResult.suggestedProductName,
+          suggestedPriceUSD: visionResult.suggestedPriceUSD,
+          senderLabel,
+          botToken: activeBotToken
+        });
+      }
       if (!visionResult.items || visionResult.items.length === 0) {
         await sendTelegramMessage(
           chatId,
-          `\u{1F914} No pude identificar productos o pesos claros en esa foto.
+          `\u{1F914} No pude identificar un c\xF3digo de barras ni productos/pesos claros en esa foto.
 
-Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\xED salado $18, 2kg gomitas Indumak"</i>).`,
+Puedes reenviarla m\xE1s cerca del c\xF3digo de barras o con una aclaraci\xF3n (ej. <i>"5kg man\xED salado $18"</i>).`,
           void 0,
           activeBotToken
         );
@@ -220238,8 +221203,163 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
       );
       return { status: 200, body: { ok: true, intent: "help", orgId } };
     }
+    const [pendingScanSnap, openOrderSnap] = await Promise.all([
+      adminDb.collection("telegram_barcode_scans").doc(barcodeScanDocId).get(),
+      adminDb.collection("telegram_open_orders").doc(openOrderDocId).get()
+    ]);
+    const activeOpenOrder = openOrderSnap.exists && openOrderSnap.data()?.orgId === orgId && openOrderSnap.data()?.status === "open" ? openOrderSnap.data() : null;
+    const pendingScan = pendingScanSnap.exists && pendingScanSnap.data()?.orgId === orgId ? pendingScanSnap.data() : null;
+    if (pendingScan?.pendingAction) {
+      if (pendingScan.pendingAction === "awaiting_stock_qty" && /^\+?\s*\d+(?:[.,]\d+)?$/.test(rawText)) {
+        const qtyToAdd = parseLocalizedNumber(rawText.replace("+", ""));
+        return await handleBarcodeCallbackAction({
+          adminDb,
+          chatId,
+          chatIdStr,
+          orgId,
+          orgName,
+          callbackData: `bc_qty:${qtyToAdd}`,
+          senderLabel,
+          botToken: activeBotToken
+        });
+      }
+      if (pendingScan.pendingAction === "awaiting_create_details" && intent === "sale") {
+        const settingsSnap2 = await adminDb.collection("settings").doc(orgId).get();
+        const settings2 = settingsSnap2.exists ? settingsSnap2.data() : {};
+        const exchangeRate2 = Number(settings2.bcvExchangeRate) > 0 ? Number(settings2.bcvExchangeRate) : 877.9;
+        const parsedCreate = parseQuickCreateProductReply(rawText, exchangeRate2);
+        if (parsedCreate) {
+          const newId = `prod-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+          const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+          const prefix = normalizeStr2(parsedCreate.name).replace(/[^a-z0-9]/g, "").slice(0, 3).toUpperCase() || "PRD";
+          const code = `${prefix}-${String(Date.now()).slice(-3)}`;
+          await adminDb.collection("products").doc(newId).set({
+            id: newId,
+            organization_id: orgId,
+            name: parsedCreate.name,
+            code,
+            category: "V\xEDveres Secos",
+            unit: "und.",
+            costUSD: parsedCreate.priceUSD > 0 ? Number((parsedCreate.priceUSD / 1.3).toFixed(2)) : 0,
+            priceUSD: parsedCreate.priceUSD,
+            price: parsedCreate.priceUSD,
+            marginPercent: 30,
+            currentStock: parsedCreate.stock,
+            stock: parsedCreate.stock,
+            minStock: 5,
+            supplier: `Telegram (${senderLabel})`,
+            barcode: pendingScan.barcode || "",
+            barcodeFormat: pendingScan.barcodeFormat || "OTHER",
+            pricingType: "usd_anchored",
+            createdAt: nowIso2,
+            updatedAt: nowIso2
+          });
+          await pendingScanSnap.ref.set(
+            {
+              matchedProductId: newId,
+              matchedProductName: parsedCreate.name,
+              pendingAction: null,
+              updatedAt: nowIso2
+            },
+            { merge: true }
+          );
+          await sendTelegramMessage(
+            chatId,
+            `\u2705 <b>Producto creado en ${escapeHtml(orgName)}</b>
+\u2022 Nombre: <b>${escapeHtml(parsedCreate.name)}</b>
+` + (pendingScan.barcode ? `\u2022 C\xF3digo (${escapeHtml(pendingScan.barcodeFormat)}): <code>${escapeHtml(pendingScan.barcode)}</code>
+` : "") + `\u2022 Precio detal: <b>$${parsedCreate.priceUSD.toFixed(2)}</b>
+\u2022 Stock inicial: <b>${parsedCreate.stock}</b> und.`,
+            {
+              inline_keyboard: [[{ text: "\u{1F9FE} Cargar a orden / cliente", callback_data: "bc_order" }]]
+            },
+            activeBotToken
+          );
+          return { status: 200, body: { ok: true, intent: "barcode_product_created", orgId, productId: newId } };
+        }
+      }
+      if (pendingScan.pendingAction === "awaiting_order_customer" && (intent === "sale" || intent === "open_order")) {
+        const custQuery = parseOpenOrderCommand(rawText)?.customerName || rawText.trim();
+        const [productsSnap2, customersSnap2, settingsSnap2] = await Promise.all([
+          adminDb.collection("products").where("organization_id", "==", orgId).get(),
+          adminDb.collection("customers").where("organization_id", "==", orgId).get(),
+          adminDb.collection("settings").doc(orgId).get()
+        ]);
+        const products2 = productsSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const customers2 = customersSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const settings2 = settingsSnap2.exists ? settingsSnap2.data() : {};
+        const exchangeRate2 = Number(settings2.bcvExchangeRate) > 0 ? Number(settings2.bcvExchangeRate) : 877.9;
+        const matches = findMatchingCustomers(custQuery, customers2, [], []);
+        const cust = matches[0]?.id ? customers2.find((c) => c.id === matches[0].id) : void 0;
+        const isWalkin = /^(contado|efectivo|consumidor final)$/i.test(normalizeStr2(custQuery));
+        const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+        let newOrder = {
+          id: openOrderDocId,
+          orgId,
+          chatId: chatIdStr,
+          ...cust ? { customerId: cust.id } : {},
+          customerName: isWalkin ? "Consumidor Final" : cust ? String(cust.name) : custQuery,
+          isFiado: !isWalkin,
+          isWholesale: cust?.priceTier === "wholesale",
+          status: "open",
+          items: [],
+          exchangeRate: exchangeRate2,
+          senderLabel,
+          createdAt: nowIso2,
+          updatedAt: nowIso2
+        };
+        const prod = (pendingScan.matchedProductId ? products2.find((p) => p.id === pendingScan.matchedProductId) : void 0) || (pendingScan.barcode ? findProductByBarcode(products2, pendingScan.barcode) : void 0);
+        if (prod) {
+          newOrder = accumulateProductIntoOpenOrder({
+            order: newOrder,
+            product: prod,
+            quantity: 1,
+            exchangeRate: exchangeRate2
+          });
+        }
+        await adminDb.collection("telegram_open_orders").doc(openOrderDocId).set(newOrder);
+        await pendingScanSnap.ref.set({ pendingAction: null, updatedAt: nowIso2 }, { merge: true });
+        const { html, replyMarkup } = formatOpenOrderSummaryReply(
+          orgName,
+          newOrder,
+          prod ? `1 ${prod.unit || "und."} ${prod.name}` : void 0
+        );
+        await sendTelegramMessage(chatId, html, replyMarkup, activeBotToken);
+        return {
+          status: 200,
+          body: { ok: true, intent: "open_order_started", orgId, customerName: newOrder.customerName }
+        };
+      }
+    }
+    if (activeOpenOrder) {
+      const normOrderCmd = normalizeStr2(rawText).replace(/[¿?!¡.,:]+/g, " ").replace(/\s+/g, " ").trim();
+      if (/^(?:cerrar\s+(?:la\s+)?(?:orden|cuenta|pedido)|finalizar\s+(?:la\s+)?(?:orden|cuenta)|(?:si\s+)?eso\s+es\s+todo|listo|generar\s+ticket)$/i.test(normOrderCmd)) {
+        return await handleOpenOrderCallbackAction({
+          adminDb,
+          chatId,
+          chatIdStr,
+          orgId,
+          orgName,
+          callbackData: "ord_close",
+          senderLabel,
+          botToken: activeBotToken
+        });
+      }
+      if (/^(?:cancelar|anular|descartar|borrar)\s+(?:la\s+)?(?:orden|cuenta|pedido)$/i.test(normOrderCmd)) {
+        return await handleOpenOrderCallbackAction({
+          adminDb,
+          chatId,
+          chatIdStr,
+          orgId,
+          orgName,
+          callbackData: "ord_cancel",
+          senderLabel,
+          botToken: activeBotToken
+        });
+      }
+    }
     const needsProducts = intent !== "debt_query" && intent !== "debt_summary" && intent !== "debt_payment" && intent !== "cash_close" && intent !== "resend_ticket" && intent !== "set_pago_movil" && intent !== "set_customer_tier";
-    const needsCustomers = intent === "sale" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "set_customer_tier";
+    const needsCustomers = intent === "sale" || intent === "open_order" || intent === "delete_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "set_customer_tier";
     const needsSales = intent === "sale" || intent === "delete_ticket" || intent === "resend_ticket" || intent === "debt_query" || intent === "debt_summary" || intent === "debt_payment" || intent === "cash_close";
     const needsLedger = intent === "delete_ticket" || intent === "debt_query" || intent === "debt_payment" || intent === "cash_close";
     const [productsSnap, settingsSnap, customersSnap, salesSnap, ledgerSnap] = await Promise.all([
@@ -220255,6 +221375,71 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
     const ledgerEntries = ledgerSnap ? ledgerSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
     const settings = settingsSnap.exists ? settingsSnap.data() : {};
     const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
+    if (intent === "open_order") {
+      const cmd = parseOpenOrderCommand(rawText);
+      if (!cmd) {
+        await sendTelegramMessage(
+          chatId,
+          `\u26A0\uFE0F Indica para qui\xE9n abrir la orden.
+Ejemplo: <i>Abrir orden para Pedro</i>`,
+          void 0,
+          activeBotToken
+        );
+        return { status: 200, body: { ok: false, intent: "open_order", reason: "invalid_command" } };
+      }
+      const matches = cmd.customerName !== "Consumidor Final" ? findMatchingCustomers(cmd.customerName, customers, [], []) : [];
+      const cust = matches[0]?.id ? customers.find((c) => c.id === matches[0].id) : void 0;
+      const resolvedCustName = cust ? String(cust.name) : cmd.customerName;
+      const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+      const newOrder = {
+        id: openOrderDocId,
+        orgId,
+        chatId: chatIdStr,
+        ...cust ? { customerId: cust.id } : {},
+        customerName: resolvedCustName,
+        isFiado: cmd.isFiado,
+        isWholesale: cmd.isWholesale || cust?.priceTier === "wholesale",
+        status: "open",
+        items: [],
+        exchangeRate,
+        senderLabel,
+        createdAt: nowIso2,
+        updatedAt: nowIso2
+      };
+      await adminDb.collection("telegram_open_orders").doc(openOrderDocId).set(newOrder);
+      await sendTelegramMessage(
+        chatId,
+        `\u{1F9FE} <b>Orden abierta para ${escapeHtml(resolvedCustName)}</b> en <b>${escapeHtml(orgName)}</b>
+\u2022 Modalidad: <b>${newOrder.isFiado ? "Fiado" : "Contado"}</b>` + (newOrder.isWholesale ? " \u{1F3F7}\uFE0F <i>(Tarifa Mayorista)</i>" : "") + `
+
+Env\xEDa las fotos de los c\xF3digos de barras o escribe cada producto para ir acumul\xE1ndolos en un solo ticket.`,
+        {
+          inline_keyboard: [[{ text: "\u274C Cancelar orden", callback_data: "ord_cancel" }]]
+        },
+        activeBotToken
+      );
+      return {
+        status: 200,
+        body: { ok: true, intent: "open_order_started", orgId, customerName: resolvedCustName }
+      };
+    }
+    if (intent === "barcode_lookup") {
+      const code = extractStandaloneBarcode(rawText) || rawText.trim();
+      const validation = detectAndValidateBarcode(code);
+      return await handleBarcodeScanOutcome({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        validation,
+        products,
+        exchangeRate,
+        openOrder: activeOpenOrder,
+        senderLabel,
+        botToken: activeBotToken
+      });
+    }
     if (intent === "set_pago_movil") {
       const cmd = parseSetPagoMovilCommand(rawText);
       if (!cmd || cmd.action === "view") {
@@ -220837,6 +222022,51 @@ Escribe <b>ayuda</b> (o <code>/help</code>) para ver la gu\xEDa completa de coma
         activeBotToken
       );
       return { status: 200, body: { ok: false, reason: "no_items_detected" } };
+    }
+    if (activeOpenOrder) {
+      let workingOrder = activeOpenOrder;
+      const addedLabels = [];
+      for (const item of parsedItems) {
+        const matched = findMatchingProduct(products, item.productName, item.productId);
+        if (!matched) continue;
+        const qty = Math.max(0.01, Number(item.quantity || 1));
+        const manualPriceSource = item.rawMention || (parsedItems.length === 1 ? rawText : "");
+        const manualPriceUSD = extractManualPriceUSD(manualPriceSource, exchangeRate);
+        workingOrder = accumulateProductIntoOpenOrder({
+          order: workingOrder,
+          product: matched,
+          quantity: qty,
+          exchangeRate,
+          ...manualPriceUSD && manualPriceUSD > 0 ? { forcePriceUSD: manualPriceUSD } : {}
+        });
+        addedLabels.push(`${qty} ${matched.unit || "und."} ${matched.name}`);
+      }
+      if (addedLabels.length === 0) {
+        await sendTelegramMessage(
+          chatId,
+          `\u{1F50D} No encontr\xE9 esos productos en el cat\xE1logo de <b>${escapeHtml(orgName)}</b> para sumarlos a la orden de <b>${escapeHtml(activeOpenOrder.customerName)}</b>.`,
+          void 0,
+          activeBotToken
+        );
+        return { status: 200, body: { ok: false, intent: "open_order_item_not_found", orgId } };
+      }
+      await adminDb.collection("telegram_open_orders").doc(openOrderDocId).set(workingOrder);
+      const { html, replyMarkup } = formatOpenOrderSummaryReply(
+        orgName,
+        workingOrder,
+        addedLabels.join(", ")
+      );
+      await sendTelegramMessage(chatId, html, replyMarkup, activeBotToken);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          intent: "open_order_item_added",
+          orgId,
+          orderId: workingOrder.id,
+          itemsCount: workingOrder.items.length
+        }
+      };
     }
     const paymentMethod = isCreditOrDebt ? "fiado" : paymentMethodHint || "efectivo_usd";
     const isFiado = paymentMethod === "fiado" || isCreditOrDebt;

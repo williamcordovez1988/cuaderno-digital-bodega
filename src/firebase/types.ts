@@ -125,6 +125,8 @@ export interface UserProfile {
   updatedAt?: string;
 }
 
+export type BarcodeFormat = 'EAN_13' | 'UPC_A' | 'CODE_128' | 'OTHER';
+
 export interface Product {
   id: string;
   organization_id?: string;
@@ -141,7 +143,8 @@ export interface Product {
   currentStock: number;
   minStock: number;
   supplier: string;
-  barcode: string;
+  barcode?: string;
+  barcodeFormat?: BarcodeFormat;
   pricingType?: 'usd_anchored' | 'fixed_bs';
   fixedPriceBs?: number;
   updatedAt: string;
