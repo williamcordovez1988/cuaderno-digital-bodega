@@ -27,6 +27,10 @@ const entries = [
     in: 'src/server/handlers/telegramWebhook.ts',
     out: 'api/webhook/telegram.mjs',
   },
+  {
+    in: 'src/server/handlers/pagoMovilWebhook.ts',
+    out: 'api/pago-movil-webhook.mjs',
+  },
 ];
 
 async function run() {

@@ -219489,6 +219489,260 @@ Indica el nombre completo para registrar el abono.`
     }
   };
 }
+async function handlePendingPagoMovilCallback(params) {
+  const { adminDb, chatId, chatIdStr, orgId, orgName, callbackData, senderLabel } = params;
+  const parts = callbackData.split(":");
+  const action = parts[0];
+  const pendingId = parts[1] || "";
+  const targetCustomerIdArg = parts[2] || "";
+  if (!pendingId) {
+    await sendTelegramMessage(chatId, "\u26A0\uFE0F Referencia de pago pendiente inv\xE1lida.");
+    return { status: 200, body: { ok: false, intent: "pm_callback", reason: "missing_id" } };
+  }
+  const pendingRef = adminDb.collection("pending_payments").doc(pendingId);
+  const pendingSnap = await pendingRef.get();
+  if (!pendingSnap.exists || pendingSnap.data()?.orgId !== orgId) {
+    await sendTelegramMessage(chatId, "\u2139\uFE0F Ese pago pendiente ya no existe o pertenece a otra bodega.");
+    return { status: 200, body: { ok: true, intent: "pm_callback", reason: "not_found" } };
+  }
+  const pending = pendingSnap.data();
+  const currentStatus = String(pending.status || "");
+  if (currentStatus.startsWith("resolved") || currentStatus === "ignored") {
+    await sendTelegramMessage(
+      chatId,
+      `\u2139\uFE0F Este Pago M\xF3vil (Ref. <code>${escapeHtml(String(pending.reference || "S/N"))}</code>) ya fue procesado anteriormente.`
+    );
+    return { status: 200, body: { ok: true, intent: "pm_callback", alreadyResolved: true } };
+  }
+  const amountBs = Number(pending.amountBs || 0);
+  const amountUSD = Number(pending.amountUSD || 0);
+  const exchangeRate = Number(pending.exchangeRate) > 0 ? Number(pending.exchangeRate) : 877.9;
+  const refDisplay = String(pending.reference || "S/N");
+  const bankDisplay = String(pending.bank || "Pago M\xF3vil");
+  const dedupKey = String(pending.dedupKey || "");
+  const amountBsStr = amountBs.toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const timeStr = (/* @__PURE__ */ new Date()).toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit" });
+  if (action === "pm_ignore") {
+    const batch = adminDb.batch();
+    batch.update(pendingRef, {
+      status: "ignored",
+      resolvedBy: senderLabel,
+      resolvedAt: nowIso,
+      updatedAt: nowIso
+    });
+    if (dedupKey) {
+      batch.set(
+        adminDb.collection("pago_movil_alerts").doc(dedupKey),
+        { status: "ignored", updatedAt: nowIso },
+        { merge: true }
+      );
+    }
+    await batch.commit();
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F6AB} Pago M\xF3vil Ref. <code>${escapeHtml(refDisplay)}</code> (Bs. ${amountBsStr}) ignorado por ${escapeHtml(senderLabel)}.`
+    );
+    return { status: 200, body: { ok: true, intent: "pm_ignore", pendingId } };
+  }
+  if (action === "pm_assign") {
+    const customersSnap = await adminDb.collection("customers").where("organization_id", "==", orgId).get();
+    const debtors = customersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((c) => Number(c.currentDebtUSD || 0) > 5e-3).sort((a, b) => Number(b.currentDebtUSD || 0) - Number(a.currentDebtUSD || 0)).slice(0, 8);
+    await adminDb.collection("telegram_pending_pm_assign").doc(chatIdStr).set({
+      pendingId,
+      orgId,
+      createdAt: nowIso
+    });
+    if (debtors.length === 0) {
+      await sendTelegramMessage(
+        chatId,
+        `\u2139\uFE0F No hay clientes con saldo pendiente en <b>${escapeHtml(orgName)}</b>.
+Puedes registrarlo como venta de contado o escribir <code>asignar a [nombre]</code>.`
+      );
+      return { status: 200, body: { ok: true, intent: "pm_assign", debtors: 0 } };
+    }
+    const keyboardRows = [];
+    for (const c of debtors) {
+      const cb = `pm_pick:${pendingId}:${c.id}`;
+      if (Buffer.byteLength(cb, "utf8") <= 64) {
+        keyboardRows.push([
+          {
+            text: `\u{1F464} ${String(c.name)} ($${Number(c.currentDebtUSD).toFixed(2)})`,
+            callback_data: cb
+          }
+        ]);
+      }
+    }
+    keyboardRows.push([{ text: "\u{1F4B5} Venta de contado", callback_data: `pm_cash_sale:${pendingId}` }]);
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F4CB} <b>Asignar Pago M\xF3vil (Bs. ${amountBsStr} / $${amountUSD.toFixed(2)})</b>
+Ref: <code>${escapeHtml(refDisplay)}</code>
+
+Selecciona el cliente o escribe <code>asignar a [nombre]</code>:`,
+      { inline_keyboard: keyboardRows }
+    );
+    return { status: 200, body: { ok: true, intent: "pm_assign", pendingId, options: debtors.length } };
+  }
+  if (action === "pm_cash_sale") {
+    const salesSnap = await adminDb.collection("sales").where("organization_id", "==", orgId).get();
+    let maxTicket = 0;
+    salesSnap.docs.forEach((d) => {
+      const t2 = Number(d.data()?.ticketNumber || 0);
+      if (t2 > maxTicket) maxTicket = t2;
+    });
+    const nextTicketNumber = maxTicket + 1;
+    const saleId = `sale-${Date.now()}`;
+    const customerName = pending.senderPhone ? `Pago M\xF3vil (${pending.senderPhone})` : "Consumidor Final";
+    const batch = adminDb.batch();
+    batch.set(adminDb.collection("sales").doc(saleId), {
+      id: saleId,
+      organization_id: orgId,
+      ticketNumber: nextTicketNumber,
+      date: "Hoy",
+      time: timeStr,
+      customerName,
+      items: [],
+      totalUSD: amountUSD,
+      totalBs: amountBs,
+      exchangeRate,
+      paymentMethod: "pago_movil",
+      status: "saldada",
+      orderType: "retail",
+      notes: `Venta contado por Pago M\xF3vil (${bankDisplay} \u2022 Ref: ${refDisplay})`,
+      cashier: `Telegram: ${senderLabel}`,
+      createdAt: nowIso,
+      source: "bank_alert",
+      dedupKey,
+      telegramChatId: chatIdStr
+    });
+    batch.update(pendingRef, {
+      status: "resolved_cash_sale",
+      saleId,
+      ticketNumber: nextTicketNumber,
+      resolvedBy: senderLabel,
+      resolvedAt: nowIso,
+      updatedAt: nowIso
+    });
+    if (dedupKey) {
+      batch.set(
+        adminDb.collection("pago_movil_alerts").doc(dedupKey),
+        { status: "resolved_cash_sale", saleId, updatedAt: nowIso },
+        { merge: true }
+      );
+    }
+    await batch.commit();
+    await sendTelegramMessage(
+      chatId,
+      `\u{1F4B5} <b>Venta de contado registrada \u2014 ${escapeHtml(orgName)}</b>
+\u{1F9FE} Ticket <b>#${nextTicketNumber}</b>
+\u{1F4B0} Total: <b>$${amountUSD.toFixed(2)}</b> (Bs. ${amountBsStr})
+\u{1F3DB}\uFE0F Banco: ${escapeHtml(bankDisplay)} \u2022 Ref: <code>${escapeHtml(refDisplay)}</code>
+\u{1F464} Confirmado por: ${escapeHtml(senderLabel)}`
+    );
+    return { status: 200, body: { ok: true, intent: "pm_cash_sale", pendingId, saleId, ticketNumber: nextTicketNumber } };
+  }
+  if (action === "pm_settle" || action === "pm_exact" || action === "pm_pick") {
+    const customerId = action === "pm_pick" ? targetCustomerIdArg : String(pending.suggestedCustomerId || "");
+    if (!customerId) {
+      await sendTelegramMessage(chatId, "\u26A0\uFE0F No hay un cliente seleccionado para este pago.");
+      return { status: 200, body: { ok: false, intent: action, reason: "missing_customer" } };
+    }
+    const custRef = adminDb.collection("customers").doc(customerId);
+    const custSnap = await custRef.get();
+    if (!custSnap.exists) {
+      await sendTelegramMessage(chatId, "\u274C El cliente seleccionado ya no existe en la bodega.");
+      return { status: 200, body: { ok: false, intent: action, reason: "customer_not_found" } };
+    }
+    const custData = custSnap.data();
+    const custName = String(custData.name || "Cliente");
+    const prevDebtUSD = Number(Number(custData.currentDebtUSD || 0).toFixed(2));
+    const isRoundingSettle = action === "pm_settle";
+    const rawRemaining = Math.max(0, Number((prevDebtUSD - amountUSD).toFixed(2)));
+    const newDebtUSD = isRoundingSettle || rawRemaining <= 0.03 ? 0 : rawRemaining;
+    const roundingDiffUSD = Number((amountUSD - prevDebtUSD).toFixed(2));
+    const roundingNote = isRoundingSettle ? `Ajuste por redondeo Pago M\xF3vil (${roundingDiffUSD >= 0 ? "+" : ""}$${roundingDiffUSD.toFixed(2)} USD)` : void 0;
+    const ledgerId = `led-${Date.now()}`;
+    const resolvedStatus = isRoundingSettle ? "resolved_rounding" : action === "pm_pick" ? "resolved_assigned" : "resolved_exact";
+    const batch = adminDb.batch();
+    batch.update(custRef, {
+      currentDebtUSD: newDebtUSD,
+      ...newDebtUSD <= 0 ? { status: "al_dia" } : {},
+      updatedAt: nowIso
+    });
+    batch.set(adminDb.collection("ledger_entries").doc(ledgerId), {
+      id: ledgerId,
+      organization_id: orgId,
+      customerId,
+      customerName: custName,
+      date: "Hoy",
+      time: timeStr,
+      type: "abono",
+      amountUSD,
+      amountBs,
+      exchangeRate,
+      paymentMethod: "Pago M\xF3vil",
+      reference: pending.reference || `PM-${pending.dateKey || ""}`,
+      details: isRoundingSettle ? `Pago M\xF3vil (${bankDisplay} \u2022 Ref: ${refDisplay}) \u2014 Saldado por redondeo por ${senderLabel}` : `Pago M\xF3vil (${bankDisplay} \u2022 Ref: ${refDisplay}) \u2014 Confirmado por ${senderLabel}`,
+      ...isRoundingSettle ? { roundingDiffUSD, roundingNote } : {},
+      previousDebtUSD: prevDebtUSD,
+      newDebtUSD,
+      createdAt: nowIso,
+      source: "bank_alert",
+      dedupKey,
+      telegramChatId: chatIdStr
+    });
+    batch.update(pendingRef, {
+      status: resolvedStatus,
+      resolvedCustomerId: customerId,
+      resolvedCustomerName: custName,
+      ledgerId,
+      ...isRoundingSettle ? { roundingDiffUSD, roundingNote } : {},
+      resolvedBy: senderLabel,
+      resolvedAt: nowIso,
+      updatedAt: nowIso
+    });
+    if (dedupKey) {
+      batch.set(
+        adminDb.collection("pago_movil_alerts").doc(dedupKey),
+        { status: resolvedStatus, customerId, ledgerId, updatedAt: nowIso },
+        { merge: true }
+      );
+    }
+    if (action === "pm_pick") {
+      batch.delete(adminDb.collection("telegram_pending_pm_assign").doc(chatIdStr));
+    }
+    await batch.commit();
+    await sendTelegramMessage(
+      chatId,
+      `\u2705 <b>Pago M\xF3vil conciliado \u2014 ${escapeHtml(orgName)}</b>
+\u{1F464} Cliente: <b>${escapeHtml(custName)}</b>
+\u{1F4B0} Abono recibido: <b>$${amountUSD.toFixed(2)}</b> (Bs. ${amountBsStr})
+\u{1F3DB}\uFE0F Banco: ${escapeHtml(bankDisplay)} \u2022 Ref: <code>${escapeHtml(refDisplay)}</code>
+` + (roundingNote ? `\u{1F504} ${escapeHtml(roundingNote)}
+` : "") + `\u{1F4CA} Saldo: $${prevDebtUSD.toFixed(2)} \u2192 <b>$${newDebtUSD.toFixed(2)}</b>` + (newDebtUSD <= 0 ? " \u2705 <i>Al d\xEDa</i>" : "") + `
+\u{1F9FE} Confirmado por: ${escapeHtml(senderLabel)}`
+    );
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        intent: action,
+        pendingId,
+        customerId,
+        customerName: custName,
+        amountUSD,
+        amountBs,
+        newDebtUSD,
+        ledgerId
+      }
+    };
+  }
+  return { status: 200, body: { ok: false, intent: "pm_unknown_action" } };
+}
 async function handleTelegramWebhook(update, secretTokenHeader) {
   const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
   if (configuredSecret && secretTokenHeader !== configuredSecret) {
@@ -219635,6 +219889,44 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
         products: products2,
         senderLabel
       });
+    }
+    if (callbackData && callbackData.startsWith("pm_")) {
+      return await handlePendingPagoMovilCallback({
+        adminDb,
+        chatId,
+        chatIdStr,
+        orgId,
+        orgName,
+        callbackData,
+        senderLabel
+      });
+    }
+    const assignMatch = rawText.match(/^(?:asignar(?:\s+a)?|cliente)\s*[:\s]\s*(.+)$/i);
+    if (assignMatch?.[1]) {
+      const assignRef = adminDb.collection("telegram_pending_pm_assign").doc(chatIdStr);
+      const assignSnap = await assignRef.get();
+      if (assignSnap.exists && assignSnap.data()?.orgId === orgId) {
+        const pendingId = String(assignSnap.data()?.pendingId || "");
+        const customersSnap2 = await adminDb.collection("customers").where("organization_id", "==", orgId).get();
+        const customers2 = customersSnap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const matches = findMatchingCustomers(assignMatch[1].trim(), customers2, [], []);
+        if (matches.length > 0 && matches[0].id) {
+          return await handlePendingPagoMovilCallback({
+            adminDb,
+            chatId,
+            chatIdStr,
+            orgId,
+            orgName,
+            callbackData: `pm_pick:${pendingId}:${matches[0].id}`,
+            senderLabel
+          });
+        }
+        await sendTelegramMessage(
+          chatId,
+          `\u{1F50D} No encontr\xE9 al cliente <i>"${escapeHtml(assignMatch[1].trim())}"</i> en <b>${escapeHtml(orgName)}</b>.`
+        );
+        return { status: 200, body: { ok: false, intent: "pm_assign_text", matches: 0 } };
+      }
     }
     if (highestPhotoFileId) {
       const [fileData, productsSnap2, settingsSnap2] = await Promise.all([

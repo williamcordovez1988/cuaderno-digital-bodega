@@ -12,6 +12,7 @@ import {
 import { handleWhatsAppSaleWebhook } from './src/server/whatsappWebhookLogic.ts';
 import { handleManageStaffUser } from './src/server/staffLogic.ts';
 import { handleTelegramWebhook } from './src/server/telegramLogic.ts';
+import { handlePagoMovilWebhook } from './src/server/pagoMovilWebhookLogic.ts';
 
 dotenv.config();
 
@@ -99,6 +100,17 @@ app.post('/api/webhook/telegram', async (req, res) => {
   try {
     const secret = req.header('x-telegram-bot-api-secret-token');
     const result = await handleTelegramWebhook(req.body || {}, secret);
+    res.status(result.status).json(result.body);
+  } catch (error: any) {
+    res.status(500).json({ ok: false, error: error?.message || String(error) });
+  }
+});
+
+// Webhook: Bank Pago Movil SMS / Email reconciliation
+app.post('/api/pago-movil-webhook', async (req, res) => {
+  try {
+    const secret = req.header('x-webhook-secret');
+    const result = await handlePagoMovilWebhook(req.body || {}, secret);
     res.status(result.status).json(result.body);
   } catch (error: any) {
     res.status(500).json({ ok: false, error: error?.message || String(error) });
