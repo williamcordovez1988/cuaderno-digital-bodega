@@ -410,20 +410,37 @@ export async function handlePagoMovilWebhook(
     throw err;
   }
 
-  const [orgSnap, settingsSnap, customersSnap, salesSnap] = await Promise.all([
+  const [orgSnap, settingsSnap, customersSnap, salesSnap, botQuerySnap] = await Promise.all([
     adminDb.collection('organizations').doc(parsed.orgId).get(),
     adminDb.collection('settings').doc(parsed.orgId).get(),
     adminDb.collection('customers').where('organization_id', '==', parsed.orgId).get(),
     adminDb.collection('sales').where('organization_id', '==', parsed.orgId).get(),
+    adminDb
+      .collection('telegram_bots')
+      .where('organizationId', '==', parsed.orgId)
+      .where('active', '==', true)
+      .limit(1)
+      .get(),
   ]);
 
   const orgData = orgSnap.exists ? (orgSnap.data() as any) : {};
-  const orgName = String(orgData?.nombre_negocio || 'LidaSnacks');
+  const settings = settingsSnap.exists ? (settingsSnap.data() as any) : {};
+  const activeBotToken =
+    String(
+      (!botQuerySnap.empty ? botQuerySnap.docs[0].data()?.botToken : '') ||
+        orgData?.telegramBotToken ||
+        process.env.TELEGRAM_BOT_TOKEN ||
+        ''
+    ).trim() || undefined;
+  const orgName = String(
+    settings?.bodegaName ||
+      orgData?.nombre_negocio ||
+      (parsed.orgId === 'org-1797210805914-2776' ? 'LidaSnacks' : 'Mi Bodega')
+  );
   const chatIds: string[] = Array.isArray(orgData?.telegramChatIds)
     ? orgData.telegramChatIds.map(String)
     : [];
 
-  const settings = settingsSnap.exists ? (settingsSnap.data() as any) : {};
   const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
   const amountUSD = Number((parsed.amountBs / exchangeRate).toFixed(2));
 
@@ -448,7 +465,9 @@ export async function handlePagoMovilWebhook(
   const refDisplay = parsed.reference || 'S/N';
 
   const notifyAll = async (html: string, replyMarkup?: Record<string, unknown>) => {
-    await Promise.all(chatIds.map((cid) => sendTelegramMessage(cid, html, replyMarkup)));
+    await Promise.all(
+      chatIds.map((cid) => sendTelegramMessage(cid, html, replyMarkup, activeBotToken))
+    );
   };
 
   // -------------------------------------------------------------------------

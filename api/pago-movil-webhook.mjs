@@ -200863,8 +200863,8 @@ function escapeHtml(text) {
 function stripHtmlTags(text) {
   return (text || "").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 }
-async function sendTelegramMessage(chatId, htmlText, replyMarkup) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+async function sendTelegramMessage(chatId, htmlText, replyMarkup, botTokenOverride) {
+  const token = (botTokenOverride || process.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!token) {
     console.warn("[Telegram] TELEGRAM_BOT_TOKEN no est\xE1 configurado.");
     return;
@@ -201197,16 +201197,22 @@ async function handlePagoMovilWebhook(payload, secretHeader) {
     }
     throw err;
   }
-  const [orgSnap, settingsSnap, customersSnap, salesSnap] = await Promise.all([
+  const [orgSnap, settingsSnap, customersSnap, salesSnap, botQuerySnap] = await Promise.all([
     adminDb.collection("organizations").doc(parsed.orgId).get(),
     adminDb.collection("settings").doc(parsed.orgId).get(),
     adminDb.collection("customers").where("organization_id", "==", parsed.orgId).get(),
-    adminDb.collection("sales").where("organization_id", "==", parsed.orgId).get()
+    adminDb.collection("sales").where("organization_id", "==", parsed.orgId).get(),
+    adminDb.collection("telegram_bots").where("organizationId", "==", parsed.orgId).where("active", "==", true).limit(1).get()
   ]);
   const orgData = orgSnap.exists ? orgSnap.data() : {};
-  const orgName = String(orgData?.nombre_negocio || "LidaSnacks");
-  const chatIds = Array.isArray(orgData?.telegramChatIds) ? orgData.telegramChatIds.map(String) : [];
   const settings = settingsSnap.exists ? settingsSnap.data() : {};
+  const activeBotToken = String(
+    (!botQuerySnap.empty ? botQuerySnap.docs[0].data()?.botToken : "") || orgData?.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || ""
+  ).trim() || void 0;
+  const orgName = String(
+    settings?.bodegaName || orgData?.nombre_negocio || (parsed.orgId === "org-1797210805914-2776" ? "LidaSnacks" : "Mi Bodega")
+  );
+  const chatIds = Array.isArray(orgData?.telegramChatIds) ? orgData.telegramChatIds.map(String) : [];
   const exchangeRate = Number(settings.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
   const amountUSD = Number((parsed.amountBs / exchangeRate).toFixed(2));
   const customers = customersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -201227,7 +201233,9 @@ async function handlePagoMovilWebhook(payload, secretHeader) {
   });
   const refDisplay = parsed.reference || "S/N";
   const notifyAll = async (html, replyMarkup2) => {
-    await Promise.all(chatIds.map((cid) => sendTelegramMessage(cid, html, replyMarkup2)));
+    await Promise.all(
+      chatIds.map((cid) => sendTelegramMessage(cid, html, replyMarkup2, activeBotToken))
+    );
   };
   if (match.kind === "exact" && match.customer) {
     const cust = match.customer;

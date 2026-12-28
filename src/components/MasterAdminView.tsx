@@ -64,6 +64,8 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
   const [newOwnerPhone, setNewOwnerPhone] = useState<string>('');
   const [newPlan, setNewPlan] = useState<'gratuito' | 'pro' | 'premium'>('pro');
   const [newSubscriptionDays, setNewSubscriptionDays] = useState<number>(30);
+  const [newBotToken, setNewBotToken] = useState<string>('');
+  const [isCopiedWebhook, setIsCopiedWebhook] = useState<boolean>(false);
   const [createErrorMessage, setCreateErrorMessage] = useState<string | null>(null);
   const [createdClientResult, setCreatedClientResult] = useState<CreateClientManualResult | null>(null);
   const [isCopiedCredentials, setIsCopiedCredentials] = useState<boolean>(false);
@@ -353,6 +355,8 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
     setNewOwnerPhone('');
     setNewPlan('pro');
     setNewSubscriptionDays(30);
+    setNewBotToken('');
+    setIsCopiedWebhook(false);
     setCreateErrorMessage(null);
     setCreatedClientResult(null);
     setIsCopiedCredentials(false);
@@ -407,7 +411,8 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
         temporaryPassword: cleanPwd,
         telefono: cleanPhone,
         plan: newPlan,
-        subscriptionDays: days
+        subscriptionDays: days,
+        telegramBotToken: newBotToken.trim() || undefined
       });
 
       setCreatedClientResult(result);
@@ -1364,6 +1369,52 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
                   </div>
                 </div>
 
+                {/* Telegram BotFather Multi-Tenant Webhook URL */}
+                {(() => {
+                  const baseOrigin =
+                    typeof window !== 'undefined' ? window.location.origin : 'https://cuaderno-digital.vercel.app';
+                  const webhookParams = createdClientResult.telegramBotId
+                    ? `botId=${encodeURIComponent(createdClientResult.telegramBotId)}&orgId=${encodeURIComponent(createdClientResult.orgId)}`
+                    : `orgId=${encodeURIComponent(createdClientResult.orgId)}`;
+                  const webhookUrl = `${baseOrigin}/api/webhook/telegram?${webhookParams}`;
+                  return (
+                    <div className="bg-sky-50/70 rounded-xl border border-sky-200 p-3 space-y-2 text-xs text-[#111c2d]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-sky-900 flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-[16px]">smart_toy</span>
+                          Webhook Telegram (@BotFather)
+                        </span>
+                        <span className="text-[10px] font-mono bg-white px-2 py-0.5 rounded border border-sky-200 text-sky-800">
+                          {createdClientResult.orgId}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#554336] leading-snug">
+                        {createdClientResult.telegramBotId
+                          ? 'Bot guardado en telegram_bots. Registra esta URL en @BotFather / setWebhook:'
+                          : 'URL lista para vincular un bot propio de @BotFather a esta bodega:'}
+                      </p>
+                      <div className="bg-white rounded-lg border border-sky-200 p-2 font-mono text-[10px] break-all text-sky-950 select-all">
+                        {webhookUrl}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(webhookUrl);
+                          setIsCopiedWebhook(true);
+                          onShowToast('🤖 URL de Webhook copiada al portapapeles', 'content_copy');
+                          setTimeout(() => setIsCopiedWebhook(false), 3000);
+                        }}
+                        className="w-full py-2 px-3 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">
+                          {isCopiedWebhook ? 'done_all' : 'link'}
+                        </span>
+                        <span>{isCopiedWebhook ? '✓ URL Copiada' : 'Copiar URL de Webhook (@BotFather)'}</span>
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 {/* Primary CTA: Copiar Credenciales para WhatsApp */}
                 <div className="space-y-2 pt-1">
                   <button
@@ -1570,6 +1621,22 @@ export const MasterAdminView: React.FC<MasterAdminViewProps> = ({
                         ))}
                       </div>
                     </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-bold text-[#111c2d]">
+                        🤖 Token Bot Telegram (@BotFather) — Opcional:
+                      </label>
+                      <span className="text-[10px] text-[#554336]">Multi-tenant por tienda</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={newBotToken}
+                      onChange={(e) => setNewBotToken(e.target.value)}
+                      placeholder="Ej. 1234567890:AAF... (puedes dejarlo vacío)"
+                      className="w-full px-3 py-2 rounded-xl border border-[#dbc2b0]/60 bg-[#FAF8F5] text-xs font-mono text-[#111c2d] focus:bg-white focus:outline-none focus:border-[#006c4a]"
+                    />
                   </div>
 
                   <div className="flex items-center justify-end gap-2.5 mt-6 pt-4 border-t border-[#f0ebe3]">

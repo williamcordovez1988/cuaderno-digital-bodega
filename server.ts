@@ -99,7 +99,11 @@ app.post('/api/org/staff', async (req, res) => {
 app.post('/api/webhook/telegram', async (req, res) => {
   try {
     const secret = req.header('x-telegram-bot-api-secret-token');
-    const result = await handleTelegramWebhook(req.body || {}, secret);
+    const routing = {
+      botId: typeof req.query?.botId === 'string' ? req.query.botId : undefined,
+      orgId: typeof req.query?.orgId === 'string' ? req.query.orgId : undefined,
+    };
+    const result = await handleTelegramWebhook(req.body || {}, secret, routing);
     res.status(result.status).json(result.body);
   } catch (error: any) {
     res.status(500).json({ ok: false, error: error?.message || String(error) });

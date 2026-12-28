@@ -21,6 +21,8 @@ export interface Organization {
   productsCount?: number;
   paymentNotes?: string;
   telegramChatIds?: string[];
+  telegramBotToken?: string;
+  telegramBotId?: string;
 }
 
 export const LEGACY_DUMMY_IDS = [

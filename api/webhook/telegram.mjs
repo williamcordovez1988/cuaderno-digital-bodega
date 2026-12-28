@@ -217520,9 +217520,10 @@ function parseSaleTextLocally(text, catalog, customers, exchangeRate) {
 }
 
 // src/server/telegramLogic.ts
+var DEFAULT_LIDA_ORG_ID = "org-1797210805914-2776";
 var processedUpdateIds = /* @__PURE__ */ new Set();
-function markInMemoryProcessed(updateId) {
-  processedUpdateIds.add(updateId);
+function markInMemoryProcessed(updateKey) {
+  processedUpdateIds.add(updateKey);
   if (processedUpdateIds.size > 1e3) {
     const first = processedUpdateIds.values().next().value;
     if (first !== void 0) {
@@ -217583,8 +217584,8 @@ function findMatchingProduct(products, rawName, productId) {
   }
   return bestMatch;
 }
-async function sendTelegramMessage(chatId, htmlText, replyMarkup) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+async function sendTelegramMessage(chatId, htmlText, replyMarkup, botTokenOverride) {
+  const token = (botTokenOverride || process.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!token) {
     console.warn("[Telegram] TELEGRAM_BOT_TOKEN no est\xE1 configurado.");
     return;
@@ -217619,8 +217620,8 @@ async function sendTelegramMessage(chatId, htmlText, replyMarkup) {
     console.error("[Telegram] Error enviando mensaje:", err);
   }
 }
-async function answerTelegramCallbackQuery(callbackQueryId, text) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+async function answerTelegramCallbackQuery(callbackQueryId, text, botTokenOverride) {
+  const token = (botTokenOverride || process.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!token || !callbackQueryId) return;
   await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
     method: "POST",
@@ -217632,8 +217633,8 @@ async function answerTelegramCallbackQuery(callbackQueryId, text) {
   }).catch(() => {
   });
 }
-async function downloadTelegramFileAsBase64(fileId) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+async function downloadTelegramFileAsBase64(fileId, botTokenOverride) {
+  const token = (botTokenOverride || process.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!token || !fileId) return null;
   const metaResp = await fetch(
     `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`
@@ -218649,17 +218650,28 @@ ${abonosLines}
 \u{1F4C8} Total facturado: $${totalBilledUSD.toFixed(2)} (Bs. ${fmtBs(totalBilledBs)})
 \u{1F4B0} <b>Total estimado en caja / cobranza:</b> <b>$${totalCollectedUSD.toFixed(2)}</b> (Bs. ${fmtBs(totalCollectedBs)})`;
 }
-function resolvePagoMovilData(settings) {
+function resolvePagoMovilData(settings, orgId) {
+  const allowEnvFallback = !orgId || orgId === DEFAULT_LIDA_ORG_ID;
   return {
-    bank: String(settings?.pagoMovil?.bank || settings?.pagoMovilBank || process.env.PAGO_MOVIL_BANK || "").trim(),
-    phone: String(settings?.pagoMovil?.phone || settings?.pagoMovilPhone || process.env.PAGO_MOVIL_PHONE || "").trim(),
-    ci: String(settings?.pagoMovil?.ci || settings?.pagoMovilCI || process.env.PAGO_MOVIL_CI || "").trim(),
-    holder: String(settings?.pagoMovil?.holder || settings?.pagoMovilHolder || process.env.PAGO_MOVIL_HOLDER || "").trim()
+    bank: String(
+      settings?.pagoMovil?.bank || settings?.pagoMovilBank || (allowEnvFallback ? process.env.PAGO_MOVIL_BANK : "") || ""
+    ).trim(),
+    phone: String(
+      settings?.pagoMovil?.phone || settings?.pagoMovilPhone || (allowEnvFallback ? process.env.PAGO_MOVIL_PHONE : "") || ""
+    ).trim(),
+    ci: String(
+      settings?.pagoMovil?.ci || settings?.pagoMovilCI || (allowEnvFallback ? process.env.PAGO_MOVIL_CI : "") || ""
+    ).trim(),
+    holder: String(
+      settings?.pagoMovil?.holder || settings?.pagoMovilHolder || (allowEnvFallback ? process.env.PAGO_MOVIL_HOLDER : "") || ""
+    ).trim()
   };
 }
 function formatForwardableOrderNote(params) {
-  const { orgName, sale, settings, exchangeRate } = params;
-  const brandName = !orgName || normalizeStr2(orgName).includes("lida") || orgName === "Mi Bodega" ? "LidaSnacks" : orgName;
+  const { orgId, orgName, sale, settings, exchangeRate } = params;
+  const isLidaOrg = orgId === DEFAULT_LIDA_ORG_ID || !orgId && (!orgName || normalizeStr2(orgName).includes("lida"));
+  const settingsName = String(settings?.bodegaName || "").trim();
+  const brandName = isLidaOrg ? !orgName || orgName === "Mi Bodega" ? "LidaSnacks" : orgName : settingsName || (orgName && orgName !== "Mi Bodega" ? orgName : "Mi Bodega");
   const rate = Number(sale?.exchangeRate) > 0 ? Number(sale.exchangeRate) : exchangeRate;
   const tsMs = resolveRecordTimestampMs(sale) ?? Date.now();
   const caracasWall = new Date(tsMs - CARACAS_OFFSET_MS);
@@ -218682,7 +218694,7 @@ function formatForwardableOrderNote(params) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
-  const pm = resolvePagoMovilData(settings);
+  const pm = resolvePagoMovilData(settings, orgId);
   const pmLines = [];
   if (pm.bank) pmLines.push(`\u2022 Banco: <b>${escapeHtml(pm.bank)}</b>`);
   if (pm.phone) pmLines.push(`\u2022 Tel\xE9fono: <code>${escapeHtml(pm.phone)}</code>`);
@@ -218705,10 +218717,12 @@ ${itemRows.length > 0 ? itemRows.join("\n") : "\u2022 Pedido registrado"}
 \u{1F4B0} <b>Total USD: $${totalUSD.toFixed(2)}</b>
 \u{1F4B5} <b>Total Bs: Bs. ${totalBsStr}</b>` + pagoMovilSection;
 }
-function formatHelpMenuMessage(orgName) {
+function formatHelpMenuMessage(orgName, isLidaSnacks) {
   const header = orgName ? `\u{1F916} <b>Gu\xEDa de comandos \u2014 ${escapeHtml(orgName)}</b>
 
-` : `\u{1F916} <b>Gu\xEDa de comandos de @lidasnacks_bot</b>
+` : isLidaSnacks ? `\u{1F916} <b>Gu\xEDa de comandos de @lidasnacks_bot</b>
+
+` : `\u{1F916} <b>Gu\xEDa de comandos de tu bodega</b>
 
 `;
   return header + `\u{1F4E6} <b>Inventario:</b>
@@ -218739,6 +218753,103 @@ function formatHelpMenuMessage(orgName) {
 
 \u{1F399}\uFE0F <b>Notas de Voz:</b>
 \u2022 Tambi\xE9n puedes dictar tus operaciones por nota de voz.`;
+}
+function formatStartOnboardingMessage(params) {
+  const { orgId, settings, orgData, productsCount, alreadyLinked } = params;
+  const isLida = orgId === DEFAULT_LIDA_ORG_ID;
+  const settingsName = String(settings?.bodegaName || "").trim();
+  const orgNameRaw = String(orgData?.nombre_negocio || "").trim();
+  const safeOrgName = orgNameRaw && (isLida || !normalizeStr2(orgNameRaw).includes("lidasnacks")) ? orgNameRaw : "";
+  const storeName = settingsName || safeOrgName || (isLida ? "LidaSnacks" : "tu nueva bodega");
+  const exchangeRate = Number(settings?.bcvExchangeRate) > 0 ? Number(settings.bcvExchangeRate) : 877.9;
+  const pm = resolvePagoMovilData(settings, orgId);
+  const hasPagoMovil = Boolean(pm.bank && pm.phone && pm.ci);
+  const hasProducts = productsCount > 0;
+  const needsOnboarding = !hasProducts || !hasPagoMovil;
+  const greetingLine = alreadyLinked ? `\u2705 Tu Telegram ya est\xE1 vinculado a <b>${escapeHtml(storeName)}</b>.` : `\u2705 <b>\xA1Conectado!</b> Tu Telegram ya est\xE1 vinculado a <b>${escapeHtml(storeName)}</b>.`;
+  if (!needsOnboarding) {
+    return `${greetingLine}
+
+${formatHelpMenuMessage(storeName, isLida)}`;
+  }
+  const step1Status = settingsName ? "\u2705" : "1\uFE0F\u20E3";
+  const step2Status = hasPagoMovil ? "\u2705" : "2\uFE0F\u20E3";
+  const step3Status = hasProducts ? "\u2705" : "3\uFE0F\u20E3";
+  const onboardingBriefing = `
+
+\u{1F680} <b>Primeros pasos para arrancar ${escapeHtml(storeName)}:</b>
+${step1Status} <b>1. Bodega y tasa BCV:</b> <b>${escapeHtml(storeName)}</b> \u2022 Tasa actual: <b>${exchangeRate.toFixed(2)} Bs/$</b> (puedes ajustarla en Configuraci\xF3n web).
+${step2Status} <b>2. Datos de Pago M\xF3vil</b> (para notas reenviables): ${hasPagoMovil ? "Configurado." : `env\xEDa aqu\xED <i>"Configurar pago m\xF3vil: Banco, 0412-1234567, V-12345678, Titular"</i>.`}
+${step3Status} <b>3. Carga tu primer inventario:</b> escribe <i>"Agregar inventario: 20 harinas pan a $1.20"</i> o env\xEDa una <b>foto de factura</b> para convertir kg/g a bolsitas.`;
+  return `${greetingLine}${onboardingBriefing}
+
+${formatHelpMenuMessage(storeName, isLida)}`;
+}
+async function handleStartCommand(params) {
+  const { adminDb, chatId, chatIdStr, targetOrgIdArg, routedOrgId, routedBotToken } = params;
+  let orgId = (targetOrgIdArg || routedOrgId || "").trim();
+  let orgSnap = null;
+  if (!orgId) {
+    const linkedSnap = await adminDb.collection("organizations").where("telegramChatIds", "array-contains", chatIdStr).limit(1).get();
+    if (linkedSnap.empty) {
+      await sendTelegramMessage(
+        chatId,
+        '\u{1F44B} \xA1Hola! Para vincular tu bodega, entra en <b>Cuaderno Digital \u2192 Configuraci\xF3n \u2192 "Conectar Telegram"</b> y presiona el bot\xF3n para abrir este bot.',
+        void 0,
+        routedBotToken
+      );
+      return { status: 200, body: { ok: true, command: "start", unlinked: true } };
+    }
+    orgSnap = linkedSnap.docs[0];
+    orgId = orgSnap.id;
+  } else {
+    orgSnap = await adminDb.collection("organizations").doc(orgId).get();
+  }
+  if (!orgSnap || !orgSnap.exists) {
+    await sendTelegramMessage(
+      chatId,
+      '\u274C No encontramos esa bodega. Entra a <b>Cuaderno Digital \u2192 Configuraci\xF3n \u2192 "Conectar Telegram"</b> e int\xE9ntalo de nuevo.',
+      void 0,
+      routedBotToken
+    );
+    return { status: 200, body: { ok: false, error: "Organization not found" } };
+  }
+  const orgData = orgSnap.data() || {};
+  const existingChatIds = Array.isArray(orgData.telegramChatIds) ? orgData.telegramChatIds : [];
+  const wasAlreadyLinked = !targetOrgIdArg && existingChatIds.includes(chatIdStr);
+  if (!existingChatIds.includes(chatIdStr)) {
+    await adminDb.collection("organizations").doc(orgId).set(
+      {
+        telegramChatIds: FieldValue.arrayUnion(chatIdStr),
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      },
+      { merge: true }
+    );
+  }
+  let botTokenToUse = routedBotToken || (typeof orgData.telegramBotToken === "string" ? orgData.telegramBotToken.trim() : "");
+  if (!botTokenToUse && orgId !== DEFAULT_LIDA_ORG_ID) {
+    const botQuery = await adminDb.collection("telegram_bots").where("organizationId", "==", orgId).where("active", "==", true).limit(1).get();
+    if (!botQuery.empty) {
+      botTokenToUse = String(botQuery.docs[0].data()?.botToken || "").trim();
+    }
+  }
+  const [settingsSnap, productsSnap] = await Promise.all([
+    adminDb.collection("settings").doc(orgId).get(),
+    adminDb.collection("products").where("organization_id", "==", orgId).limit(5).get()
+  ]);
+  const settings = settingsSnap.exists ? settingsSnap.data() : {};
+  const msgHtml = formatStartOnboardingMessage({
+    orgId,
+    settings,
+    orgData,
+    productsCount: productsSnap.size,
+    alreadyLinked: wasAlreadyLinked
+  });
+  await sendTelegramMessage(chatId, msgHtml, void 0, botTokenToUse || void 0);
+  return {
+    status: 200,
+    body: { ok: true, command: "start", linkedOrgId: orgId }
+  };
 }
 function formatInventorySummaryMessage(orgName, products, exchangeRate) {
   if (!products || products.length === 0) {
@@ -219240,7 +219351,7 @@ function applyPendingPhotoImportEdit(rawText, draft, catalogProducts) {
   };
 }
 async function commitPendingPhotoImport(params) {
-  const { adminDb, chatId, chatIdStr, orgId, orgName, draft, products, senderLabel } = params;
+  const { adminDb, chatId, chatIdStr, orgId, orgName, draft, products, senderLabel, botToken } = params;
   const batch = adminDb.batch();
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const appliedLines = [];
@@ -219298,13 +219409,15 @@ async function commitPendingPhotoImport(params) {
       );
     }
   }
-  batch.delete(adminDb.collection("telegram_pending_imports").doc(chatIdStr));
+  batch.delete(adminDb.collection("telegram_pending_imports").doc(`${orgId}_${chatIdStr}`));
   await batch.commit();
   await sendTelegramMessage(
     chatId,
     `\u{1F4E6} <b>Inventario actualizado desde factura \u2014 ${escapeHtml(orgName)}</b>
 ${appliedLines.join("\n")}
-\u{1F464} Confirmado por: ${escapeHtml(senderLabel)}`
+\u{1F464} Confirmado por: ${escapeHtml(senderLabel)}`,
+    void 0,
+    botToken
   );
   return {
     status: 200,
@@ -219323,7 +219436,8 @@ async function registerDebtPayment(params) {
     sales,
     ledgerEntries,
     exchangeRate,
-    senderLabel
+    senderLabel,
+    botToken
   } = params;
   const cmd = parseDebtPaymentCommand(rawText, exchangeRate);
   if (!cmd) {
@@ -219334,7 +219448,9 @@ async function registerDebtPayment(params) {
 Ejemplos:
 \u2022 <i>Abono de Pedro $10 en efectivo</i>
 \u2022 <i>Mar\xEDa pag\xF3 500 bs de su fiado</i>
-\u2022 <i>Belkis Quintero pag\xF3 su deuda por pago m\xF3vil ref 2205</i>`
+\u2022 <i>Belkis Quintero pag\xF3 su deuda por pago m\xF3vil ref 2205</i>`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: false, intent: "debt_payment", reason: "invalid_command" } };
   }
@@ -219349,7 +219465,7 @@ Ejemplos:
 Clientes con saldo pendiente:
 ${suggestions}`;
     }
-    await sendTelegramMessage(chatId, notFoundMsg);
+    await sendTelegramMessage(chatId, notFoundMsg, void 0, botToken);
     return { status: 200, body: { ok: false, intent: "debt_payment", matches: 0 } };
   }
   const top = matches[0];
@@ -219369,7 +219485,9 @@ ${suggestions}`;
       `\u{1F465} Encontr\xE9 varios clientes parecidos a <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>:
 ${listLines.join("\n")}
 
-Indica el nombre completo para registrar el abono.`
+Indica el nombre completo para registrar el abono.`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: true, intent: "debt_payment", ambiguous: true, matches: matches.length } };
   }
@@ -219377,7 +219495,9 @@ Indica el nombre completo para registrar el abono.`
   if (prevDebtUSD <= 0) {
     await sendTelegramMessage(
       chatId,
-      `\u2705 <b>${escapeHtml(top.name)}</b> ya est\xE1 al d\xEDa en <b>${escapeHtml(orgName)}</b> (Saldo pendiente: <b>$0.00</b>).`
+      `\u2705 <b>${escapeHtml(top.name)}</b> ya est\xE1 al d\xEDa en <b>${escapeHtml(orgName)}</b> (Saldo pendiente: <b>$0.00</b>).`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: true, intent: "debt_payment", alreadySettled: true, customerName: top.name } };
   }
@@ -219396,7 +219516,9 @@ Indica el nombre completo para registrar el abono.`
   if (paidUSD <= 0) {
     await sendTelegramMessage(
       chatId,
-      `\u26A0\uFE0F El monto del abono para <b>${escapeHtml(top.name)}</b> debe ser mayor a $0.00.`
+      `\u26A0\uFE0F El monto del abono para <b>${escapeHtml(top.name)}</b> debe ser mayor a $0.00.`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: false, intent: "debt_payment", reason: "zero_amount" } };
   }
@@ -219471,7 +219593,7 @@ Indica el nombre completo para registrar el abono.`
   replyHtml += `
 \u{1F4CA} Saldo anterior: $${prevDebtUSD.toFixed(2)} \u2192 <b>Saldo restante: $${newDebtUSD.toFixed(2)}</b> (Bs. ${newDebtBsStr})` + (newDebtUSD <= 0 ? " \u2705 <i>Al d\xEDa</i>" : "") + `
 \u{1F9FE} Registrado por: ${escapeHtml(senderLabel)}`;
-  await sendTelegramMessage(chatId, replyHtml);
+  await sendTelegramMessage(chatId, replyHtml, void 0, botToken);
   return {
     status: 200,
     body: {
@@ -219490,19 +219612,19 @@ Indica el nombre completo para registrar el abono.`
   };
 }
 async function handlePendingPagoMovilCallback(params) {
-  const { adminDb, chatId, chatIdStr, orgId, orgName, callbackData, senderLabel } = params;
+  const { adminDb, chatId, chatIdStr, orgId, orgName, callbackData, senderLabel, botToken } = params;
   const parts = callbackData.split(":");
   const action = parts[0];
   const pendingId = parts[1] || "";
   const targetCustomerIdArg = parts[2] || "";
   if (!pendingId) {
-    await sendTelegramMessage(chatId, "\u26A0\uFE0F Referencia de pago pendiente inv\xE1lida.");
+    await sendTelegramMessage(chatId, "\u26A0\uFE0F Referencia de pago pendiente inv\xE1lida.", void 0, botToken);
     return { status: 200, body: { ok: false, intent: "pm_callback", reason: "missing_id" } };
   }
   const pendingRef = adminDb.collection("pending_payments").doc(pendingId);
   const pendingSnap = await pendingRef.get();
   if (!pendingSnap.exists || pendingSnap.data()?.orgId !== orgId) {
-    await sendTelegramMessage(chatId, "\u2139\uFE0F Ese pago pendiente ya no existe o pertenece a otra bodega.");
+    await sendTelegramMessage(chatId, "\u2139\uFE0F Ese pago pendiente ya no existe o pertenece a otra bodega.", void 0, botToken);
     return { status: 200, body: { ok: true, intent: "pm_callback", reason: "not_found" } };
   }
   const pending = pendingSnap.data();
@@ -219510,7 +219632,9 @@ async function handlePendingPagoMovilCallback(params) {
   if (currentStatus.startsWith("resolved") || currentStatus === "ignored") {
     await sendTelegramMessage(
       chatId,
-      `\u2139\uFE0F Este Pago M\xF3vil (Ref. <code>${escapeHtml(String(pending.reference || "S/N"))}</code>) ya fue procesado anteriormente.`
+      `\u2139\uFE0F Este Pago M\xF3vil (Ref. <code>${escapeHtml(String(pending.reference || "S/N"))}</code>) ya fue procesado anteriormente.`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: true, intent: "pm_callback", alreadyResolved: true } };
   }
@@ -219544,14 +219668,16 @@ async function handlePendingPagoMovilCallback(params) {
     await batch.commit();
     await sendTelegramMessage(
       chatId,
-      `\u{1F6AB} Pago M\xF3vil Ref. <code>${escapeHtml(refDisplay)}</code> (Bs. ${amountBsStr}) ignorado por ${escapeHtml(senderLabel)}.`
+      `\u{1F6AB} Pago M\xF3vil Ref. <code>${escapeHtml(refDisplay)}</code> (Bs. ${amountBsStr}) ignorado por ${escapeHtml(senderLabel)}.`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: true, intent: "pm_ignore", pendingId } };
   }
   if (action === "pm_assign") {
     const customersSnap = await adminDb.collection("customers").where("organization_id", "==", orgId).get();
     const debtors = customersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((c) => Number(c.currentDebtUSD || 0) > 5e-3).sort((a, b) => Number(b.currentDebtUSD || 0) - Number(a.currentDebtUSD || 0)).slice(0, 8);
-    await adminDb.collection("telegram_pending_pm_assign").doc(chatIdStr).set({
+    await adminDb.collection("telegram_pending_pm_assign").doc(`${orgId}_${chatIdStr}`).set({
       pendingId,
       orgId,
       createdAt: nowIso
@@ -219560,7 +219686,9 @@ async function handlePendingPagoMovilCallback(params) {
       await sendTelegramMessage(
         chatId,
         `\u2139\uFE0F No hay clientes con saldo pendiente en <b>${escapeHtml(orgName)}</b>.
-Puedes registrarlo como venta de contado o escribir <code>asignar a [nombre]</code>.`
+Puedes registrarlo como venta de contado o escribir <code>asignar a [nombre]</code>.`,
+        void 0,
+        botToken
       );
       return { status: 200, body: { ok: true, intent: "pm_assign", debtors: 0 } };
     }
@@ -219583,7 +219711,8 @@ Puedes registrarlo como venta de contado o escribir <code>asignar a [nombre]</co
 Ref: <code>${escapeHtml(refDisplay)}</code>
 
 Selecciona el cliente o escribe <code>asignar a [nombre]</code>:`,
-      { inline_keyboard: keyboardRows }
+      { inline_keyboard: keyboardRows },
+      botToken
     );
     return { status: 200, body: { ok: true, intent: "pm_assign", pendingId, options: debtors.length } };
   }
@@ -219641,20 +219770,22 @@ Selecciona el cliente o escribe <code>asignar a [nombre]</code>:`,
 \u{1F9FE} Ticket <b>#${nextTicketNumber}</b>
 \u{1F4B0} Total: <b>$${amountUSD.toFixed(2)}</b> (Bs. ${amountBsStr})
 \u{1F3DB}\uFE0F Banco: ${escapeHtml(bankDisplay)} \u2022 Ref: <code>${escapeHtml(refDisplay)}</code>
-\u{1F464} Confirmado por: ${escapeHtml(senderLabel)}`
+\u{1F464} Confirmado por: ${escapeHtml(senderLabel)}`,
+      void 0,
+      botToken
     );
     return { status: 200, body: { ok: true, intent: "pm_cash_sale", pendingId, saleId, ticketNumber: nextTicketNumber } };
   }
   if (action === "pm_settle" || action === "pm_exact" || action === "pm_pick") {
     const customerId = action === "pm_pick" ? targetCustomerIdArg : String(pending.suggestedCustomerId || "");
     if (!customerId) {
-      await sendTelegramMessage(chatId, "\u26A0\uFE0F No hay un cliente seleccionado para este pago.");
+      await sendTelegramMessage(chatId, "\u26A0\uFE0F No hay un cliente seleccionado para este pago.", void 0, botToken);
       return { status: 200, body: { ok: false, intent: action, reason: "missing_customer" } };
     }
     const custRef = adminDb.collection("customers").doc(customerId);
     const custSnap = await custRef.get();
     if (!custSnap.exists) {
-      await sendTelegramMessage(chatId, "\u274C El cliente seleccionado ya no existe en la bodega.");
+      await sendTelegramMessage(chatId, "\u274C El cliente seleccionado ya no existe en la bodega.", void 0, botToken);
       return { status: 200, body: { ok: false, intent: action, reason: "customer_not_found" } };
     }
     const custData = custSnap.data();
@@ -219713,7 +219844,7 @@ Selecciona el cliente o escribe <code>asignar a [nombre]</code>:`,
       );
     }
     if (action === "pm_pick") {
-      batch.delete(adminDb.collection("telegram_pending_pm_assign").doc(chatIdStr));
+      batch.delete(adminDb.collection("telegram_pending_pm_assign").doc(`${orgId}_${chatIdStr}`));
     }
     await batch.commit();
     await sendTelegramMessage(
@@ -219724,7 +219855,9 @@ Selecciona el cliente o escribe <code>asignar a [nombre]</code>:`,
 \u{1F3DB}\uFE0F Banco: ${escapeHtml(bankDisplay)} \u2022 Ref: <code>${escapeHtml(refDisplay)}</code>
 ` + (roundingNote ? `\u{1F504} ${escapeHtml(roundingNote)}
 ` : "") + `\u{1F4CA} Saldo: $${prevDebtUSD.toFixed(2)} \u2192 <b>$${newDebtUSD.toFixed(2)}</b>` + (newDebtUSD <= 0 ? " \u2705 <i>Al d\xEDa</i>" : "") + `
-\u{1F9FE} Confirmado por: ${escapeHtml(senderLabel)}`
+\u{1F9FE} Confirmado por: ${escapeHtml(senderLabel)}`,
+      void 0,
+      botToken
     );
     return {
       status: 200,
@@ -219743,19 +219876,15 @@ Selecciona el cliente o escribe <code>asignar a [nombre]</code>:`,
   }
   return { status: 200, body: { ok: false, intent: "pm_unknown_action" } };
 }
-async function handleTelegramWebhook(update, secretTokenHeader) {
-  const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  if (configuredSecret && secretTokenHeader !== configuredSecret) {
-    return {
-      status: 401,
-      body: { ok: false, error: "Secret token de Telegram inv\xE1lido (x-telegram-bot-api-secret-token)." }
-    };
-  }
+async function handleTelegramWebhook(update, secretTokenHeader, routing) {
+  const routingBotId = (routing?.botId || "").trim();
+  const routingOrgId = (routing?.orgId || "").trim();
   if (!update || typeof update !== "object") {
     return { status: 200, body: { ok: true, ignored: true } };
   }
   const updateId = typeof update.update_id === "number" ? update.update_id : null;
-  if (updateId !== null && processedUpdateIds.has(updateId)) {
+  const preliminaryScope = routingBotId || routingOrgId || "default";
+  if (updateId !== null && processedUpdateIds.has(`${preliminaryScope}_${updateId}`)) {
     return { status: 200, body: { ok: true, duplicate: true } };
   }
   const callbackQuery = update.callback_query;
@@ -219769,13 +219898,20 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
   const highestPhotoFileId = photoArray.length > 0 ? String(photoArray[photoArray.length - 1]?.file_id || "") : imageDocFileId;
   const photoCaption = typeof update.message?.caption === "string" ? update.message.caption.trim() : "";
   if (!chatId || !rawText && !highestPhotoFileId && !callbackData) {
-    if (updateId !== null) markInMemoryProcessed(updateId);
+    if (updateId !== null) markInMemoryProcessed(`${preliminaryScope}_${updateId}`);
     return { status: 200, body: { ok: true, ignored: true } };
   }
-  if (callbackId) {
-    await answerTelegramCallbackQuery(callbackId);
-  }
   if (!isAdminSdkConfigured()) {
+    const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (!routingBotId && !routingOrgId && configuredSecret && secretTokenHeader !== configuredSecret) {
+      return {
+        status: 401,
+        body: { ok: false, error: "Secret token de Telegram inv\xE1lido (x-telegram-bot-api-secret-token)." }
+      };
+    }
+    if (callbackId) {
+      await answerTelegramCallbackQuery(callbackId);
+    }
     await sendTelegramMessage(
       chatId,
       "\u26A0\uFE0F El servidor a\xFAn no tiene configurado Firebase Admin (<code>FIREBASE_SERVICE_ACCOUNT_JSON</code>)."
@@ -219786,12 +219922,60 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
     };
   }
   const adminDb = getAdminDb();
+  let resolvedBotData = null;
+  let resolvedBotId = routingBotId;
+  let routedOrgId = routingOrgId;
+  let resolvedBotToken = "";
+  if (routingBotId) {
+    const botSnap = await adminDb.collection("telegram_bots").doc(routingBotId).get();
+    if (botSnap.exists) {
+      resolvedBotData = botSnap.data() || {};
+    }
+  } else if (routingOrgId) {
+    const botQuery = await adminDb.collection("telegram_bots").where("organizationId", "==", routingOrgId).limit(1).get();
+    if (!botQuery.empty) {
+      resolvedBotId = botQuery.docs[0].id;
+      resolvedBotData = botQuery.docs[0].data() || {};
+    }
+  }
+  if (resolvedBotData) {
+    if (resolvedBotData.active === false) {
+      return {
+        status: 403,
+        body: { ok: false, error: "Este bot est\xE1 desactivado para la bodega." }
+      };
+    }
+    const perBotSecret = String(resolvedBotData.webhookSecret || "").trim();
+    if (perBotSecret && secretTokenHeader !== perBotSecret) {
+      return {
+        status: 401,
+        body: { ok: false, error: "Secret token de Telegram inv\xE1lido para este bot." }
+      };
+    }
+    routedOrgId = String(resolvedBotData.organizationId || resolvedBotData.orgId || routedOrgId || "").trim();
+    resolvedBotToken = String(resolvedBotData.botToken || "").trim();
+  } else if (!routingBotId && !routingOrgId) {
+    const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (configuredSecret && secretTokenHeader !== configuredSecret) {
+      return {
+        status: 401,
+        body: { ok: false, error: "Secret token de Telegram inv\xE1lido (x-telegram-bot-api-secret-token)." }
+      };
+    }
+  }
+  const updateScope = resolvedBotId || routedOrgId || "default";
   if (updateId !== null) {
-    markInMemoryProcessed(updateId);
-    const updateDocRef = adminDb.collection("telegram_updates").doc(String(updateId));
+    const memKey = `${updateScope}_${updateId}`;
+    if (processedUpdateIds.has(memKey)) {
+      return { status: 200, body: { ok: true, duplicate: true } };
+    }
+    markInMemoryProcessed(memKey);
+    const updateDocRef = adminDb.collection("telegram_updates").doc(`${updateScope}_${updateId}`);
     try {
       await updateDocRef.create({
         updateId,
+        scope: updateScope,
+        ...routedOrgId ? { orgId: routedOrgId } : {},
         chatId: String(chatId),
         createdAt: (/* @__PURE__ */ new Date()).toISOString()
       });
@@ -219806,75 +219990,84 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
   const senderFullName = [fromUser.first_name, fromUser.last_name].filter(Boolean).join(" ").trim();
   const senderHandle = fromUser.username ? `@${fromUser.username}` : "";
   const senderLabel = senderFullName ? senderHandle ? `${senderFullName} (${senderHandle})` : senderFullName : senderHandle || `Chat ${chatIdStr}`;
+  let activeBotToken = resolvedBotToken || void 0;
   try {
     const startMatch = rawText ? rawText.match(/^\/start(?:@\w+)?(?:\s+(.+))?$/i) : null;
     if (startMatch) {
-      const targetOrgId = (startMatch[1] || "").trim();
-      if (!targetOrgId) {
-        const linkedSnap = await adminDb.collection("organizations").where("telegramChatIds", "array-contains", chatIdStr).limit(1).get();
-        if (!linkedSnap.empty) {
-          const orgName3 = linkedSnap.docs[0].data()?.nombre_negocio || "tu bodega";
-          await sendTelegramMessage(
-            chatId,
-            `\u2705 Tu Telegram ya est\xE1 vinculado a <b>${escapeHtml(orgName3)}</b>.
-
-` + formatHelpMenuMessage()
-          );
-        } else {
-          await sendTelegramMessage(
-            chatId,
-            '\u{1F44B} \xA1Hola! Para vincular tu bodega, entra en <b>Cuaderno Digital \u2192 Configuraci\xF3n \u2192 "Conectar Telegram"</b> y presiona el bot\xF3n para abrir este bot.'
-          );
-        }
-        return { status: 200, body: { ok: true, command: "start" } };
+      if (callbackId) {
+        await answerTelegramCallbackQuery(callbackId, void 0, activeBotToken);
       }
-      const orgRef = adminDb.collection("organizations").doc(targetOrgId);
-      const orgSnap = await orgRef.get();
-      if (!orgSnap.exists) {
-        await sendTelegramMessage(
-          chatId,
-          '\u274C No encontramos esa bodega. Entra a <b>Cuaderno Digital \u2192 Configuraci\xF3n \u2192 "Conectar Telegram"</b> e int\xE9ntalo de nuevo.'
-        );
-        return { status: 200, body: { ok: false, error: "Organization not found" } };
+      return await handleStartCommand({
+        adminDb,
+        chatId,
+        chatIdStr,
+        targetOrgIdArg: (startMatch[1] || "").trim() || void 0,
+        routedOrgId: routedOrgId || void 0,
+        routedBotToken: activeBotToken
+      });
+    }
+    let orgDoc = null;
+    if (routedOrgId) {
+      const candidateSnap = await adminDb.collection("organizations").doc(routedOrgId).get();
+      if (candidateSnap.exists) {
+        orgDoc = candidateSnap;
       }
-      const orgData = orgSnap.data() || {};
-      const orgName2 = orgData.nombre_negocio || "tu bodega";
-      await orgRef.set(
+    } else {
+      const orgQuery = await adminDb.collection("organizations").where("telegramChatIds", "array-contains", chatIdStr).limit(1).get();
+      if (!orgQuery.empty) {
+        orgDoc = orgQuery.docs[0];
+      }
+    }
+    if (!orgDoc || !orgDoc.exists) {
+      if (callbackId) {
+        await answerTelegramCallbackQuery(callbackId, void 0, activeBotToken);
+      }
+      await sendTelegramMessage(
+        chatId,
+        '\u26A0\uFE0F Tu Telegram a\xFAn no est\xE1 vinculado a ninguna bodega.\n\nEntra a <b>Cuaderno Digital \u2192 Configuraci\xF3n \u2192 "Conectar Telegram"</b> para vincularlo en 1 clic.',
+        void 0,
+        activeBotToken
+      );
+      return { status: 200, body: { ok: false, unlinked: true } };
+    }
+    const orgId = orgDoc.id;
+    const orgData = orgDoc.data() || {};
+    if (!activeBotToken && typeof orgData.telegramBotToken === "string" && orgData.telegramBotToken.trim()) {
+      activeBotToken = orgData.telegramBotToken.trim();
+    } else if (!activeBotToken && orgId !== DEFAULT_LIDA_ORG_ID) {
+      const fallbackBotQuery = await adminDb.collection("telegram_bots").where("organizationId", "==", orgId).where("active", "==", true).limit(1).get();
+      if (!fallbackBotQuery.empty) {
+        const tok = String(fallbackBotQuery.docs[0].data()?.botToken || "").trim();
+        if (tok) activeBotToken = tok;
+      }
+    }
+    if (callbackId) {
+      await answerTelegramCallbackQuery(callbackId, void 0, activeBotToken);
+    }
+    if (routedOrgId && (!Array.isArray(orgData.telegramChatIds) || !orgData.telegramChatIds.includes(chatIdStr))) {
+      await adminDb.collection("organizations").doc(orgId).set(
         {
           telegramChatIds: FieldValue.arrayUnion(chatIdStr),
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         },
         { merge: true }
       );
-      await sendTelegramMessage(
-        chatId,
-        `\u2705 <b>\xA1Conectado!</b> Tu Telegram ya est\xE1 vinculado a <b>${escapeHtml(orgName2)}</b>.
-
-` + formatHelpMenuMessage()
-      );
-      return { status: 200, body: { ok: true, linkedOrgId: targetOrgId } };
     }
-    const orgQuery = await adminDb.collection("organizations").where("telegramChatIds", "array-contains", chatIdStr).limit(1).get();
-    if (orgQuery.empty) {
-      await sendTelegramMessage(
-        chatId,
-        '\u26A0\uFE0F Tu Telegram a\xFAn no est\xE1 vinculado a ninguna bodega.\n\nEntra a <b>Cuaderno Digital \u2192 Configuraci\xF3n \u2192 "Conectar Telegram"</b> para vincularlo en 1 clic.'
-      );
-      return { status: 200, body: { ok: false, unlinked: true } };
-    }
-    const orgDoc = orgQuery.docs[0];
-    const orgId = orgDoc.id;
-    const orgName = (orgDoc.data()?.nombre_negocio || "Mi Bodega").toString();
+    const orgName = String(
+      orgData.nombre_negocio || resolvedBotData?.bodegaName || (orgId === DEFAULT_LIDA_ORG_ID ? "LidaSnacks" : "Mi Bodega")
+    );
+    const pendingImportDocId = `${orgId}_${chatIdStr}`;
+    const pendingPmAssignDocId = `${orgId}_${chatIdStr}`;
     if (callbackData === "inv_confirm" || callbackData === "inv_cancel") {
-      const draftRef = adminDb.collection("telegram_pending_imports").doc(chatIdStr);
+      const draftRef = adminDb.collection("telegram_pending_imports").doc(pendingImportDocId);
       const draftSnap = await draftRef.get();
       if (!draftSnap.exists || draftSnap.data()?.orgId !== orgId) {
-        await sendTelegramMessage(chatId, "\u2139\uFE0F No hay ninguna factura pendiente por confirmar.");
+        await sendTelegramMessage(chatId, "\u2139\uFE0F No hay ninguna factura pendiente por confirmar.", void 0, activeBotToken);
         return { status: 200, body: { ok: true, intent: "photo_invoice_none" } };
       }
       if (callbackData === "inv_cancel") {
         await draftRef.delete();
-        await sendTelegramMessage(chatId, "\u{1F5D1}\uFE0F Carga de factura cancelada. No se modific\xF3 el inventario.");
+        await sendTelegramMessage(chatId, "\u{1F5D1}\uFE0F Carga de factura cancelada. No se modific\xF3 el inventario.", void 0, activeBotToken);
         return { status: 200, body: { ok: true, intent: "photo_invoice_cancelled" } };
       }
       const productsSnap2 = await adminDb.collection("products").where("organization_id", "==", orgId).get();
@@ -219887,7 +220080,8 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
         orgName,
         draft: draftSnap.data(),
         products: products2,
-        senderLabel
+        senderLabel,
+        botToken: activeBotToken
       });
     }
     if (callbackData && callbackData.startsWith("pm_")) {
@@ -219898,12 +220092,13 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
         orgId,
         orgName,
         callbackData,
-        senderLabel
+        senderLabel,
+        botToken: activeBotToken
       });
     }
     const assignMatch = rawText.match(/^(?:asignar(?:\s+a)?|cliente)\s*[:\s]\s*(.+)$/i);
     if (assignMatch?.[1]) {
-      const assignRef = adminDb.collection("telegram_pending_pm_assign").doc(chatIdStr);
+      const assignRef = adminDb.collection("telegram_pending_pm_assign").doc(pendingPmAssignDocId);
       const assignSnap = await assignRef.get();
       if (assignSnap.exists && assignSnap.data()?.orgId === orgId) {
         const pendingId = String(assignSnap.data()?.pendingId || "");
@@ -219918,26 +220113,31 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
             orgId,
             orgName,
             callbackData: `pm_pick:${pendingId}:${matches[0].id}`,
-            senderLabel
+            senderLabel,
+            botToken: activeBotToken
           });
         }
         await sendTelegramMessage(
           chatId,
-          `\u{1F50D} No encontr\xE9 al cliente <i>"${escapeHtml(assignMatch[1].trim())}"</i> en <b>${escapeHtml(orgName)}</b>.`
+          `\u{1F50D} No encontr\xE9 al cliente <i>"${escapeHtml(assignMatch[1].trim())}"</i> en <b>${escapeHtml(orgName)}</b>.`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "pm_assign_text", matches: 0 } };
       }
     }
     if (highestPhotoFileId) {
       const [fileData, productsSnap2, settingsSnap2] = await Promise.all([
-        downloadTelegramFileAsBase64(highestPhotoFileId),
+        downloadTelegramFileAsBase64(highestPhotoFileId, activeBotToken),
         adminDb.collection("products").where("organization_id", "==", orgId).get(),
         adminDb.collection("settings").doc(orgId).get()
       ]);
       if (!fileData) {
         await sendTelegramMessage(
           chatId,
-          "\u274C No pude descargar la imagen desde Telegram. Por favor intenta enviarla nuevamente."
+          "\u274C No pude descargar la imagen desde Telegram. Por favor intenta enviarla nuevamente.",
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "photo_invoice", reason: "download_failed" } };
       }
@@ -219954,7 +220154,9 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
       if (visionResult.error) {
         await sendTelegramMessage(
           chatId,
-          `\u26A0\uFE0F No se pudo analizar la foto: <code>${escapeHtml(visionResult.error)}</code>`
+          `\u26A0\uFE0F No se pudo analizar la foto: <code>${escapeHtml(visionResult.error)}</code>`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "photo_invoice", error: visionResult.error } };
       }
@@ -219963,7 +220165,9 @@ async function handleTelegramWebhook(update, secretTokenHeader) {
           chatId,
           `\u{1F914} No pude identificar productos o pesos claros en esa foto.
 
-Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\xED salado $18, 2kg gomitas Indumak"</i>).`
+Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\xED salado $18, 2kg gomitas Indumak"</i>).`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "photo_invoice", reason: "no_items" } };
       }
@@ -219979,16 +220183,16 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
         createdAt: nowIso2,
         updatedAt: nowIso2
       };
-      await adminDb.collection("telegram_pending_imports").doc(chatIdStr).set(draft);
+      await adminDb.collection("telegram_pending_imports").doc(pendingImportDocId).set(draft);
       const { html, replyMarkup } = formatPendingPhotoImportPreview(orgName, draft);
-      await sendTelegramMessage(chatId, html, replyMarkup);
+      await sendTelegramMessage(chatId, html, replyMarkup, activeBotToken);
       return {
         status: 200,
         body: { ok: true, intent: "photo_invoice_preview", orgId, itemsCount: draft.items.length }
       };
     }
     if (looksLikePendingImportCommand(rawText)) {
-      const draftRef = adminDb.collection("telegram_pending_imports").doc(chatIdStr);
+      const draftRef = adminDb.collection("telegram_pending_imports").doc(pendingImportDocId);
       const draftSnap = await draftRef.get();
       if (draftSnap.exists && draftSnap.data()?.orgId === orgId) {
         const productsSnap2 = await adminDb.collection("products").where("organization_id", "==", orgId).get();
@@ -220000,7 +220204,7 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
         );
         if (draftAction?.action === "cancel") {
           await draftRef.delete();
-          await sendTelegramMessage(chatId, "\u{1F5D1}\uFE0F Carga de factura cancelada. No se modific\xF3 el inventario.");
+          await sendTelegramMessage(chatId, "\u{1F5D1}\uFE0F Carga de factura cancelada. No se modific\xF3 el inventario.", void 0, activeBotToken);
           return { status: 200, body: { ok: true, intent: "photo_invoice_cancelled" } };
         }
         if (draftAction?.action === "confirm") {
@@ -220012,20 +220216,26 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
             orgName,
             draft: draftAction.draft,
             products: products2,
-            senderLabel
+            senderLabel,
+            botToken: activeBotToken
           });
         }
         if (draftAction?.action === "edited") {
           await draftRef.set(draftAction.draft);
           const { html, replyMarkup } = formatPendingPhotoImportPreview(orgName, draftAction.draft);
-          await sendTelegramMessage(chatId, html, replyMarkup);
+          await sendTelegramMessage(chatId, html, replyMarkup, activeBotToken);
           return { status: 200, body: { ok: true, intent: "photo_invoice_edited" } };
         }
       }
     }
     const intent = detectMessageIntent(rawText);
     if (intent === "help") {
-      await sendTelegramMessage(chatId, formatHelpMenuMessage(orgName));
+      await sendTelegramMessage(
+        chatId,
+        formatHelpMenuMessage(orgName, orgId === DEFAULT_LIDA_ORG_ID),
+        void 0,
+        activeBotToken
+      );
       return { status: 200, body: { ok: true, intent: "help", orgId } };
     }
     const needsProducts = intent !== "debt_query" && intent !== "debt_summary" && intent !== "debt_payment" && intent !== "cash_close" && intent !== "resend_ticket" && intent !== "set_pago_movil" && intent !== "set_customer_tier";
@@ -220048,14 +220258,16 @@ Puedes reenviarla con una aclaraci\xF3n en el texto de la foto (ej. <i>"5kg man\
     if (intent === "set_pago_movil") {
       const cmd = parseSetPagoMovilCommand(rawText);
       if (!cmd || cmd.action === "view") {
-        const currentPm = resolvePagoMovilData(settings);
+        const currentPm = resolvePagoMovilData(settings, orgId);
         if (!currentPm.bank && !currentPm.phone && !currentPm.ci) {
           await sendTelegramMessage(
             chatId,
             `\u{1F4F2} A\xFAn no hay datos de Pago M\xF3vil configurados para <b>${escapeHtml(orgName)}</b>.
 
 Puedes configurarlos aqu\xED mismo escribiendo:
-<i>Configurar pago m\xF3vil: Banesco, 0412-1234567, V-12345678, LidaSnacks</i>`
+<i>Configurar pago m\xF3vil: Banesco, 0412-1234567, V-12345678, ${escapeHtml(orgName)}</i>`,
+            void 0,
+            activeBotToken
           );
         } else {
           await sendTelegramMessage(
@@ -220064,7 +220276,9 @@ Puedes configurarlos aqu\xED mismo escribiendo:
 ` + (currentPm.bank ? `\u2022 Banco: <b>${escapeHtml(currentPm.bank)}</b>
 ` : "") + (currentPm.phone ? `\u2022 Tel\xE9fono: <code>${escapeHtml(currentPm.phone)}</code>
 ` : "") + (currentPm.ci ? `\u2022 C\xE9dula / RIF: <code>${escapeHtml(currentPm.ci)}</code>
-` : "") + (currentPm.holder ? `\u2022 Titular: <b>${escapeHtml(currentPm.holder)}</b>` : "")
+` : "") + (currentPm.holder ? `\u2022 Titular: <b>${escapeHtml(currentPm.holder)}</b>` : ""),
+            void 0,
+            activeBotToken
           );
         }
         return { status: 200, body: { ok: true, intent: "set_pago_movil", action: "view", orgId } };
@@ -220095,7 +220309,9 @@ Puedes configurarlos aqu\xED mismo escribiendo:
 ` : "") + (nextPagoMovil.ci ? `\u2022 C\xE9dula / RIF: <code>${escapeHtml(nextPagoMovil.ci)}</code>
 ` : "") + (nextPagoMovil.holder ? `\u2022 Titular: <b>${escapeHtml(nextPagoMovil.holder)}</b>
 ` : "") + `
-Se incluir\xE1n autom\xE1ticamente en tus notas reenviables de pedidos al mayor.`
+Se incluir\xE1n autom\xE1ticamente en tus notas reenviables de pedidos al mayor.`,
+        void 0,
+        activeBotToken
       );
       return { status: 200, body: { ok: true, intent: "set_pago_movil", action: "set", orgId } };
     }
@@ -220105,7 +220321,9 @@ Se incluir\xE1n autom\xE1ticamente en tus notas reenviables de pedidos al mayor.
       if (!ticketNum || !matchedSale) {
         await sendTelegramMessage(
           chatId,
-          `\u274C No se encontr\xF3 el ticket <b>#${ticketNum || "?"}</b> en <b>${escapeHtml(orgName)}</b>.`
+          `\u274C No se encontr\xF3 el ticket <b>#${ticketNum || "?"}</b> en <b>${escapeHtml(orgName)}</b>.`,
+          void 0,
+          activeBotToken
         );
         return {
           status: 200,
@@ -220113,12 +220331,13 @@ Se incluir\xE1n autom\xE1ticamente en tus notas reenviables de pedidos al mayor.
         };
       }
       const forwardHtml = formatForwardableOrderNote({
+        orgId,
         orgName,
         sale: matchedSale,
         settings,
         exchangeRate
       });
-      await sendTelegramMessage(chatId, forwardHtml);
+      await sendTelegramMessage(chatId, forwardHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: { ok: true, intent: "resend_ticket", orgId, ticketNumber: ticketNum }
@@ -220130,7 +220349,9 @@ Se incluir\xE1n autom\xE1ticamente en tus notas reenviables de pedidos al mayor.
         await sendTelegramMessage(
           chatId,
           `\u26A0\uFE0F Indica el n\xFAmero de ticket que deseas eliminar.
-Ejemplo: <i>Elimina el ticket #4</i>`
+Ejemplo: <i>Elimina el ticket #4</i>`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "delete_ticket", reason: "missing_ticket_number" } };
       }
@@ -220138,7 +220359,9 @@ Ejemplo: <i>Elimina el ticket #4</i>`
       if (!matchedSale) {
         await sendTelegramMessage(
           chatId,
-          `\u274C No se encontr\xF3 el ticket <b>#${ticketNum}</b> en <b>${escapeHtml(orgName)}</b>.`
+          `\u274C No se encontr\xF3 el ticket <b>#${ticketNum}</b> en <b>${escapeHtml(orgName)}</b>.`,
+          void 0,
+          activeBotToken
         );
         return {
           status: 200,
@@ -220227,7 +220450,7 @@ ${restoredLines.join("\n")}`;
       }
       confirmHtml += `
 \u{1F464} Anulado por: ${escapeHtml(senderLabel)}`;
-      await sendTelegramMessage(chatId, confirmHtml);
+      await sendTelegramMessage(chatId, confirmHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: {
@@ -220253,7 +220476,8 @@ ${restoredLines.join("\n")}`;
         sales,
         ledgerEntries,
         exchangeRate,
-        senderLabel
+        senderLabel,
+        botToken: activeBotToken
       });
     }
     if (intent === "cash_close") {
@@ -220265,7 +220489,7 @@ ${restoredLines.join("\n")}`;
         exchangeRate,
         cmd
       );
-      await sendTelegramMessage(chatId, closeHtml);
+      await sendTelegramMessage(chatId, closeHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: { ok: true, intent: "cash_close", orgId, period: cmd.period, offset: cmd.offset }
@@ -220273,7 +220497,7 @@ ${restoredLines.join("\n")}`;
     }
     if (intent === "debt_summary") {
       const summaryHtml = formatAllDebtsMessage(orgName, customers, sales, exchangeRate);
-      await sendTelegramMessage(chatId, summaryHtml);
+      await sendTelegramMessage(chatId, summaryHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: { ok: true, intent: "debt_summary", orgId }
@@ -220292,7 +220516,7 @@ ${restoredLines.join("\n")}`;
 Clientes con saldo pendiente:
 ${suggestions}`;
         }
-        await sendTelegramMessage(chatId, notFoundMsg);
+        await sendTelegramMessage(chatId, notFoundMsg, void 0, activeBotToken);
         return { status: 200, body: { ok: true, intent: "debt_query", matches: 0 } };
       }
       const top = matches[0];
@@ -220312,12 +220536,14 @@ ${suggestions}`;
           `\u{1F465} Encontr\xE9 varios clientes parecidos a <i>"${escapeHtml(customerQuery)}"</i> en <b>${escapeHtml(orgName)}</b>:
 ${listLines.join("\n")}
 
-Escribe el nombre m\xE1s espec\xEDfico para ver el detalle de facturas.`
+Escribe el nombre m\xE1s espec\xEDfico para ver el detalle de facturas.`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: true, intent: "debt_query", matches: matches.length, ambiguous: true } };
       }
       const debtHtml = formatCustomerDebtMessage(orgName, top, sales, ledgerEntries, exchangeRate);
-      await sendTelegramMessage(chatId, debtHtml);
+      await sendTelegramMessage(chatId, debtHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: {
@@ -220334,7 +220560,9 @@ Escribe el nombre m\xE1s espec\xEDfico para ver el detalle de facturas.`
         await sendTelegramMessage(
           chatId,
           `\u26A0\uFE0F Indica el cliente a actualizar.
-Ejemplo: <i>Marcar a Mam\xE1 de Mariana como revendedor</i>`
+Ejemplo: <i>Marcar a Mam\xE1 de Mariana como revendedor</i>`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "set_customer_tier", reason: "invalid_command" } };
       }
@@ -220342,7 +220570,9 @@ Ejemplo: <i>Marcar a Mam\xE1 de Mariana como revendedor</i>`
       if (matches.length === 0 || !matches[0].id) {
         await sendTelegramMessage(
           chatId,
-          `\u{1F50D} No encontr\xE9 al cliente <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>.`
+          `\u{1F50D} No encontr\xE9 al cliente <i>"${escapeHtml(cmd.customerName)}"</i> en <b>${escapeHtml(orgName)}</b>.`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "set_customer_tier", matches: 0 } };
       }
@@ -220353,7 +220583,9 @@ Ejemplo: <i>Marcar a Mam\xE1 de Mariana como revendedor</i>`
           `\u{1F465} Encontr\xE9 varios clientes parecidos a <i>"${escapeHtml(cmd.customerName)}"</i>:
 ${listLines}
 
-Indica el nombre completo para actualizar su tarifa.`
+Indica el nombre completo para actualizar su tarifa.`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: true, intent: "set_customer_tier", ambiguous: true } };
       }
@@ -220364,7 +220596,7 @@ Indica el nombre completo para actualizar su tarifa.`
       });
       const responseHtml = cmd.tier === "wholesale" ? `\u{1F3F7}\uFE0F <b>${escapeHtml(targetCust.name)}</b> qued\xF3 marcado como <b>Revendedor / Mayorista</b> en <b>${escapeHtml(orgName)}</b>.
 Las pr\xF3ximas ventas o fiados aplicar\xE1n autom\xE1ticamente el precio al mayor cuando el producto lo tenga configurado.` : `\u2705 <b>${escapeHtml(targetCust.name)}</b> volvi\xF3 a tarifa <b>Detal (Normal)</b> en <b>${escapeHtml(orgName)}</b>.`;
-      await sendTelegramMessage(chatId, responseHtml);
+      await sendTelegramMessage(chatId, responseHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: { ok: true, intent: "set_customer_tier", customerId: targetCust.id, priceTier: cmd.tier }
@@ -220376,7 +220608,9 @@ Las pr\xF3ximas ventas o fiados aplicar\xE1n autom\xE1ticamente el precio al may
         await sendTelegramMessage(
           chatId,
           `\u26A0\uFE0F Indica el producto y el precio al mayor.
-Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
+Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "set_wholesale_price", reason: "invalid_command" } };
       }
@@ -220384,7 +220618,9 @@ Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
       if (!matchedProd) {
         await sendTelegramMessage(
           chatId,
-          `\u{1F50D} No encontr\xE9 el producto <i>"${escapeHtml(cmd.productName)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`
+          `\u{1F50D} No encontr\xE9 el producto <i>"${escapeHtml(cmd.productName)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "set_wholesale_price", matches: 0 } };
       }
@@ -220403,7 +220639,9 @@ Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
         `\u{1F3F7}\uFE0F <b>Precio al mayor actualizado en ${escapeHtml(orgName)}</b>
 \u2022 Producto: <b>${escapeHtml(matchedProd.name)}</b>
 \u2022 Precio detal: $${retailUSD.toFixed(2)}
-\u2022 Precio mayor / revendedor: <b>$${wholesaleUSD.toFixed(2)}</b> (Bs. ${wholesaleBsStr})`
+\u2022 Precio mayor / revendedor: <b>$${wholesaleUSD.toFixed(2)}</b> (Bs. ${wholesaleBsStr})`,
+        void 0,
+        activeBotToken
       );
       return {
         status: 200,
@@ -220412,7 +220650,7 @@ Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
     }
     if (intent === "inventory_summary") {
       const summaryHtml = formatInventorySummaryMessage(orgName, products, exchangeRate);
-      await sendTelegramMessage(chatId, summaryHtml);
+      await sendTelegramMessage(chatId, summaryHtml, void 0, activeBotToken);
       return {
         status: 200,
         body: { ok: true, intent: "inventory_summary", orgId, productCount: products.length }
@@ -220429,7 +220667,9 @@ Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
       if (matches.length === 0) {
         await sendTelegramMessage(
           chatId,
-          `\u{1F50D} No encontr\xE9 ning\xFAn producto llamado <i>"${escapeHtml(searchTerm || rawText)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`
+          `\u{1F50D} No encontr\xE9 ning\xFAn producto llamado <i>"${escapeHtml(searchTerm || rawText)}"</i> en el inventario de <b>${escapeHtml(orgName)}</b>.`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: true, intent: "stock_query", matches: 0 } };
       }
@@ -220448,7 +220688,9 @@ Ejemplo: <i>Precio mayor de man\xED salado $1.10</i>`
       await sendTelegramMessage(
         chatId,
         `\u{1F4CA} <b>Stock actual en ${escapeHtml(orgName)}</b>
-${lines.join("\n")}`
+${lines.join("\n")}`,
+        void 0,
+        activeBotToken
       );
       return { status: 200, body: { ok: true, intent: "stock_query", matches: matches.length } };
     }
@@ -220461,7 +220703,9 @@ ${lines.join("\n")}`
 
 Ejemplo:
 \u2022 <i>Agregar inventario: 20 harinas pan a $1.20</i>
-\u2022 <i>Cargar 10 aceites a 350 bs</i>`
+\u2022 <i>Cargar 10 aceites a 350 bs</i>`,
+          void 0,
+          activeBotToken
         );
         return { status: 200, body: { ok: false, intent: "inventory_add", reason: "no_items" } };
       }
@@ -220531,7 +220775,9 @@ Ejemplo:
         chatId,
         `\u{1F4E6} <b>Inventario actualizado en ${escapeHtml(orgName)}</b>
 ${summaryLines.join("\n")}
-\u{1F464} Por: ${escapeHtml(senderLabel)}`
+\u{1F464} Por: ${escapeHtml(senderLabel)}`,
+        void 0,
+        activeBotToken
       );
       return {
         status: 200,
@@ -220586,7 +220832,9 @@ ${summaryLines.join("\n")}
         chatId,
         `\u{1F914} No pude identificar productos del inventario en: <i>"${escapeHtml(rawText)}"</i>.
 
-Escribe <b>ayuda</b> (o <code>/help</code>) para ver la gu\xEDa completa de comandos de @lidasnacks_bot.`
+Escribe <b>ayuda</b> (o <code>/help</code>) para ver la gu\xEDa completa de comandos de <b>${escapeHtml(orgName)}</b>.`,
+        void 0,
+        activeBotToken
       );
       return { status: 200, body: { ok: false, reason: "no_items_detected" } };
     }
@@ -220760,15 +221008,16 @@ Escribe <b>ayuda</b> (o <code>/help</code>) para ver la gu\xEDa completa de coma
     }
     receipt += `
 \u{1F9FE} Ticket #${nextTicketNumber} \u2022 Por: ${escapeHtml(senderLabel)}`;
-    await sendTelegramMessage(chatId, receipt);
+    await sendTelegramMessage(chatId, receipt, void 0, activeBotToken);
     if (orderType === "wholesale") {
       const forwardableNote = formatForwardableOrderNote({
+        orgId,
         orgName,
         sale: savedSaleObj,
         settings,
         exchangeRate
       });
-      await sendTelegramMessage(chatId, forwardableNote);
+      await sendTelegramMessage(chatId, forwardableNote, void 0, activeBotToken);
     }
     return {
       status: 200,
@@ -220788,7 +221037,9 @@ Escribe <b>ayuda</b> (o <code>/help</code>) para ver la gu\xEDa completa de coma
     console.error("[Telegram] Error procesando webhook:", err);
     await sendTelegramMessage(
       chatId,
-      "\u274C Ocurri\xF3 un error temporal al procesar tu mensaje. Por favor intenta de nuevo en unos segundos."
+      "\u274C Ocurri\xF3 un error temporal al procesar tu mensaje. Por favor intenta de nuevo en unos segundos.",
+      void 0,
+      activeBotToken
     );
     return { status: 200, body: { ok: false, error: err?.message || "Error interno" } };
   }
@@ -220839,6 +221090,27 @@ function sendJsonResponse(res, status, body) {
 }
 
 // src/server/handlers/telegramWebhook.ts
+function extractRoutingFromReq(req) {
+  const query = req?.query || {};
+  let botId = String(query.botId || query.bot_id || "").trim();
+  let orgId = String(query.orgId || query.org_id || "").trim();
+  if ((!botId || !orgId) && typeof req?.url === "string" && req.url.includes("?")) {
+    try {
+      const parsedUrl = new URL(req.url, "http://localhost");
+      if (!botId) {
+        botId = (parsedUrl.searchParams.get("botId") || parsedUrl.searchParams.get("bot_id") || "").trim();
+      }
+      if (!orgId) {
+        orgId = (parsedUrl.searchParams.get("orgId") || parsedUrl.searchParams.get("org_id") || "").trim();
+      }
+    } catch {
+    }
+  }
+  return {
+    ...botId ? { botId } : {},
+    ...orgId ? { orgId } : {}
+  };
+}
 async function handler(req, res) {
   try {
     applyCorsHeaders(res, "x-telegram-bot-api-secret-token");
@@ -220850,7 +221122,8 @@ async function handler(req, res) {
     }
     const body = parseRequestBody(req);
     const secretHeader = req.headers?.["x-telegram-bot-api-secret-token"] || req.headers?.["X-Telegram-Bot-Api-Secret-Token"];
-    const result = await handleTelegramWebhook(body, secretHeader);
+    const routing = extractRoutingFromReq(req);
+    const result = await handleTelegramWebhook(body, secretHeader, routing);
     return sendJsonResponse(res, result.status, result.body);
   } catch (err) {
     console.error("[api/webhook/telegram] unhandled error:", err);

@@ -1004,6 +1004,7 @@ export interface CreateClientManualParams {
   telefono?: string;
   plan: 'gratuito' | 'pro' | 'premium';
   subscriptionDays: number;
+  telegramBotToken?: string;
 }
 
 export interface CreateClientManualResult {
@@ -1018,6 +1019,8 @@ export interface CreateClientManualResult {
   planLabel: string;
   subscriptionDays: number;
   expiryDateStr: string;
+  telegramBotId?: string;
+  telegramBotToken?: string;
   organizationRecord: OrganizationAdminRecord;
 }
 
@@ -1071,6 +1074,12 @@ export async function createClientManuallyByAdmin(
     const planNorm = params.plan;
     const planCap = planNorm === 'premium' ? 'Premium' : planNorm === 'pro' ? 'Pro' : 'Gratis';
     const cleanPhone = params.telefono?.trim() || '';
+    const cleanBotToken = params.telegramBotToken?.trim() || '';
+    const resolvedBotId = cleanBotToken
+      ? cleanBotToken.includes(':')
+        ? cleanBotToken.split(':')[0].trim() || orgId
+        : orgId
+      : '';
 
     // 2. Prepare documents for Firestore
     const organizationDoc: Organization = {
@@ -1092,7 +1101,8 @@ export async function createClientManuallyByAdmin(
       subscriptionExpiryDate: expiryDateStr,
       paymentNotes: `Cliente creado e insertado manualmente por Master Admin (${planCap} - ${days} días)`,
       ai_scans_used: 0,
-      productsCount: 0
+      productsCount: 0,
+      ...(cleanBotToken ? { telegramBotToken: cleanBotToken, telegramBotId: resolvedBotId } : {})
     };
 
     const userDocData = {
@@ -1143,7 +1153,7 @@ export async function createClientManuallyByAdmin(
 
     // 3. Direct, explicit and synchronous write to Firestore using primary db instance
     // Specifically writes to organizations/{orgId}, users/{newUserId}, profiles/{newUserId}, settings/{orgId}
-    await Promise.all([
+    const writeTasks: Promise<any>[] = [
       setDoc(doc(db, 'organizations', orgId), organizationDoc, { merge: true }),
       setDoc(doc(db, 'users', newUserId), userDocData, { merge: true }),
       setDoc(doc(db, 'profiles', newUserId), profileDoc, { merge: true }),
@@ -1152,7 +1162,25 @@ export async function createClientManuallyByAdmin(
       setDoc(doc(secondaryDb, 'users', newUserId), userDocData, { merge: true }).catch(() => {}),
       setDoc(doc(secondaryDb, 'profiles', newUserId), profileDoc, { merge: true }).catch(() => {}),
       setDoc(doc(secondaryDb, 'settings', orgId), initialSettings, { merge: true }).catch(() => {})
-    ]);
+    ];
+
+    if (cleanBotToken && resolvedBotId) {
+      const botRecord = {
+        botId: resolvedBotId,
+        organizationId: orgId,
+        botToken: cleanBotToken,
+        active: true,
+        bodegaName: params.nombreNegocio.trim(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      writeTasks.push(
+        setDoc(doc(db, 'telegram_bots', resolvedBotId), botRecord, { merge: true }),
+        setDoc(doc(secondaryDb, 'telegram_bots', resolvedBotId), botRecord, { merge: true }).catch(() => {})
+      );
+    }
+
+    await Promise.all(writeTasks);
 
     const adminRecord: OrganizationAdminRecord = {
       id: orgId,
@@ -1195,6 +1223,8 @@ export async function createClientManuallyByAdmin(
       planLabel: planCap,
       subscriptionDays: days,
       expiryDateStr,
+      ...(resolvedBotId ? { telegramBotId: resolvedBotId } : {}),
+      ...(cleanBotToken ? { telegramBotToken: cleanBotToken } : {}),
       organizationRecord: adminRecord
     };
   } catch (err: any) {

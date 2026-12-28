@@ -135,11 +135,16 @@ export default defineConfig(() => {
               return;
             }
 
-            if (req.url === '/api/webhook/telegram' && req.method === 'POST') {
+            if (req.url?.split('?')[0] === '/api/webhook/telegram' && req.method === 'POST') {
               try {
                 const payload = await readJsonBody(req);
                 const secret = (req.headers['x-telegram-bot-api-secret-token'] || req.headers['X-Telegram-Bot-Api-Secret-Token']) as string | undefined;
-                const result = await handleTelegramWebhook(payload, secret);
+                const parsedUrl = new URL(req.url, 'http://localhost');
+                const routing = {
+                  botId: parsedUrl.searchParams.get('botId') || parsedUrl.searchParams.get('bot_id') || undefined,
+                  orgId: parsedUrl.searchParams.get('orgId') || parsedUrl.searchParams.get('org_id') || undefined,
+                };
+                const result = await handleTelegramWebhook(payload, secret, routing);
                 sendJson(res, result.status, result.body);
               } catch (err) {
                 sendJson(res, 500, { ok: false, error: String(err) });
